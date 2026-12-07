@@ -1,0 +1,66 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RepSense · Set recorder</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:760px;padding:20px;background:#102527;color:#eff7ed;font:17px/1.45 system-ui}h1{font-size:2.6rem;letter-spacing:-.06em;margin:.2em 0}section{border-top:1px solid #536a69;padding:12px 0}button,input,select{font:inherit;border:0;border-radius:6px;padding:9px;margin:4px 2px;max-width:100%}button{background:#b4ed89;color:#102527}button:disabled{opacity:.55}input[type=number]{width:6em}label{display:block}canvas{width:100%;background:#193335;border-radius:8px}output{display:block;color:#b4ed89}p{margin:.5em 0}
+</style><main><h1>RepSense</h1><p id="state" aria-live="polite">Connecting…</p><section><label>Set load (kg) <input id="kg" type="number" min="0" max="2000" step=".25" value="0"></label>
+<button data-op="calibrate">Calibrate level</button><button data-op="start">Start set</button><button data-op="stop">Stop set</button><output id="message"></output></section>
+<section><h2>Current set</h2><p id="summary">Waiting for samples</p><p id="gap"></p><label>Rep to compare <select id="current"></select></label><button id="save">Save set as reference</button></section>
+<section><h2>Replay overlay</h2><label>Reference set <select id="library"></select></label><label>Reference rep <select id="reference"></select></label><label><input id="aligned" type="checkbox"> Both sets mounted with +X toward my right and +Z up</label>
+<p>Signed tilt (°) against elapsed time (s)</p><canvas id="chart" width="680" height="280" aria-label="Rep tilt over elapsed time"></canvas><p>Green · current &nbsp; Blue · reference</p><output id="result">Choose two reps to compare.</output></section></main>
+<script>
+const el=id=>document.getElementById(id);
+let refs=JSON.parse(localStorage.getItem('repSenseRefs')||'[]'), reps=[], key='', cursor=0, count=0, load=0, active=false, id=1;
+function option(menu,text,value){menu.add(new Option(text,value))}
+function repOptions(menu,data){
+ const old=menu.value;menu.replaceChildren();
+ data.forEach((r,i)=>option(menu,'Rep '+r.seq+' · '+(r.ms/1000).toFixed(2)+' s · '+r.peak.toFixed(1)+'°',i));
+ if(old && data[old])menu.value=old;else menu.selectedIndex=data.length-1;
+}
+function refOptions(){repOptions(el('reference'),refs[el('library').value]?.reps||[]);draw()}
+function libraries(){el('library').replaceChildren();refs.forEach((r,i)=>option(el('library'),r.name,i));el('library').selectedIndex=refs.length-1;refOptions()}
+function draw(){
+ const a=reps[el('current').value],b=refs[el('library').value]?.reps[el('reference').value];
+ const c=el('chart').getContext('2d');c.clearRect(0,0,680,280);
+ const rows=[a,b].filter(Boolean), end=Math.max(1,...rows.map(r=>r.ms)), angle=Math.max(2,...rows.map(r=>r.peak));
+ c.fillStyle='#cee1da';c.font='18px system-ui';c.fillText('+'+angle.toFixed(1)+'°',4,24);c.fillText('−'+angle.toFixed(1)+'°',4,244);
+ c.fillText('0 s',65,272);c.fillText((end/1000).toFixed(2)+' s',595,272);
+ c.strokeStyle='#65827a';c.beginPath();c.moveTo(65,132);c.lineTo(655,132);c.stroke();
+ for(const [r,color] of [[b,'#80cfff'],[a,'#b4ed89']]){
+  if(!r)continue;c.strokeStyle=color;c.lineWidth=3;c.beginPath();
+  r.trace.forEach(([ms,deg],i)=>c[i?'lineTo':'moveTo'](65+590*ms/end,132-110*deg/angle));c.stroke();
+ }
+ const delta=(x,y,n,u)=>Math.abs(x-y).toFixed(n)+u+(x>=y?' more':' less');
+ el('result').textContent=a&&b?'Rep '+a.seq+' vs reference rep '+b.seq+' · '+delta(a.ms/1000,b.ms/1000,2,' s')+' time · '+delta(a.peak,b.peak,1,'°')+' peak tilt.'+(el('aligned').checked?' Left-end dip: '+delta(a.high,b.high,1,'°')+'. Right-end dip: '+delta(-a.low,-b.low,1,'°')+'.':''):'Choose two reps to compare.';
+}
+async function request(op){
+ const requestId=id++;const response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:requestId,op,after:cursor,kg:Number(el('kg').value)})});
+ if(!response.ok)throw Error('Host busy or request failed');const r=await response.json();if(r.id!==requestId)throw Error('Acknowledgement mismatch');return r;
+}
+let pending='',busy=false;
+async function poll(){
+ if(busy)return;busy=true;
+ try{
+  const op=pending||'status';pending='';
+  const r=await request(op), next=r.boot+'/'+r.set;
+  if(next!==key){key=next;cursor=0;reps=[];el('gap').textContent='';repOptions(el('current'),reps)}
+  else if(r.rep && r.rep.seq>cursor){if(r.gap)el('gap').textContent='History gap · missing reps '+(cursor+1)+'–'+(r.rep.seq-1);cursor=r.rep.seq;reps.push(r.rep);repOptions(el('current'),reps)}
+  count=r.count;active=r.active;load=r.kg;
+  el('state').textContent=r.error||(active?'Recording':r.cal?'Calibrating · hold level':r.ready?'Calibrated · ready':'Hold still and level to calibrate');
+  if(op!=='status')el('message').textContent=r.error||op+' acknowledged';
+  el('summary').textContent='Set '+r.set+' · '+load+' kg · '+count+' reps';
+  if(reps.length>1){
+   const times=reps.map(rep=>rep.ms), peaks=reps.map(rep=>rep.peak);
+   el('summary').textContent+=' · received reps span '+(Math.min(...times)/1000).toFixed(2)+'–'+(Math.max(...times)/1000).toFixed(2)+' s and '+Math.min(...peaks).toFixed(1)+'–'+Math.max(...peaks).toFixed(1)+'° peak tilt';
+  }
+  draw();
+ }catch(e){el('state').textContent='Disconnected · reconnect to RepSense';el('message').textContent=e.message}
+ finally{busy=false;setTimeout(poll,cursor<count?50:450)}
+}
+document.querySelectorAll('[data-op]').forEach(btn=>btn.onclick=()=>{if(!pending && el('kg').reportValidity()){pending=btn.dataset.op;el('message').textContent='Command pending'}});
+el('save').onclick=()=>{
+ if(active||!count||cursor!==count||reps.length!==count){el('message').textContent='Stop a complete set and wait for all reps before saving.';return}
+ const updated=[...refs,{name:new Date().toLocaleString()+' · '+load+' kg',reps:[...reps]}];
+ try{localStorage.setItem('repSenseRefs',JSON.stringify(updated));refs=updated;libraries();el('message').textContent='Reference saved'}catch{el('message').textContent='Browser storage full or unavailable'}
+};
+el('library').onchange=refOptions;for(const name of ['current','reference','aligned'])el(name).onchange=draw;
+libraries();poll();
+</script></html>
