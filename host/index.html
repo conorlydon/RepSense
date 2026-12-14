@@ -1,66 +1,767 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RepSense · Set recorder</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e1118">
+<title>RepSense · Training dashboard</title>
 <style>
-*{box-sizing:border-box}body{margin:auto;max-width:760px;padding:20px;background:#102527;color:#eff7ed;font:17px/1.45 system-ui}h1{font-size:2.6rem;letter-spacing:-.06em;margin:.2em 0}section{border-top:1px solid #536a69;padding:12px 0}button,input,select{font:inherit;border:0;border-radius:6px;padding:9px;margin:4px 2px;max-width:100%}button{background:#b4ed89;color:#102527}button:disabled{opacity:.55}input[type=number]{width:6em}label{display:block}canvas{width:100%;background:#193335;border-radius:8px}output{display:block;color:#b4ed89}p{margin:.5em 0}
-</style><main><h1>RepSense</h1><p id="state" aria-live="polite">Connecting…</p><section><label>Set load (kg) <input id="kg" type="number" min="0" max="2000" step=".25" value="0"></label>
-<button data-op="calibrate">Calibrate level</button><button data-op="start">Start set</button><button data-op="stop">Stop set</button><output id="message"></output></section>
-<section><h2>Current set</h2><p id="summary">Waiting for samples</p><p id="gap"></p><label>Rep to compare <select id="current"></select></label><button id="save">Save set as reference</button></section>
-<section><h2>Replay overlay</h2><label>Reference set <select id="library"></select></label><label>Reference rep <select id="reference"></select></label><label><input id="aligned" type="checkbox"> Both sets mounted with +X toward my right and +Z up</label>
-<p>Signed tilt (°) against elapsed time (s)</p><canvas id="chart" width="680" height="280" aria-label="Rep tilt over elapsed time"></canvas><p>Green · current &nbsp; Blue · reference</p><output id="result">Choose two reps to compare.</output></section></main>
+:root {
+  color-scheme: dark;
+  --bg: #0e1118;
+  --panel: #151a24;
+  --inset: #101520;
+  --line: #2a3241;
+  --text: #f2f5fc;
+  --muted: #a7b3c9;
+  --blue: #a0b7ff;
+  --button: #b7c8ff;
+  --green: #6de6ba;
+  --amber: #ffce90;
+  --red: #ffabb0;
+  --radius: 17px;
+  font: 16px/1.5 system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, p { margin: 0; }
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.shell { width: min(1120px, 100% - 40px); margin-inline: auto; }
+header { border-bottom: 1px solid var(--line); background: #10141d; }
+.topbar, .brand, .connection, .panel-heading, .legend, .legend span { display: flex; align-items: center; }
+.topbar { min-height: 70px; justify-content: space-between; gap: 12px; }
+.brand { gap: 11px; font-weight: 750; font-size: 1.18rem; letter-spacing: -.035em; }
+.mark { display: grid; place-items: center; border-radius: 10px; width: 36px; height: 36px; background: #253452; color: var(--blue); }
+.mark svg, .status-icon { width: 20px; height: 20px; }
+.connection { gap: 8px; border: 1px solid var(--line); border-radius: 99px; padding: 5px 11px; color: var(--muted); font-size: .79rem; white-space: nowrap; }
+.connection::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.connection[data-state="online"] { color: var(--green); }
+.connection[data-state="offline"] { color: var(--amber); }
+main { padding-block: 34px 48px; }
+.intro { margin-bottom: 21px; }
+h1 { font-size: clamp(1.9rem, 4vw, 2.65rem); line-height: 1.12; letter-spacing: -.05em; }
+.intro p { margin-top: 6px; color: var(--muted); }
+.dashboard { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); align-items: start; gap: 17px; }
+.panel { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
+.counter { align-self: stretch; position: relative; overflow: hidden; background: radial-gradient(ellipse at 50% 33%, #253450 0%, #171f30 48%, #141a25 82%); }
+.panel-heading { justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+h2 { font-size: 1.1rem; letter-spacing: -.02em; }
+.set-tag { font-size: .8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.count-face { display: grid; place-items: center; position: relative; isolation: isolate; margin: 16px auto; width: min(203px, 100%); aspect-ratio: 1; text-align: center; }
+.count-face::before, .count-face::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; z-index: -1; }
+.count-face::before { background: repeating-conic-gradient(from 2deg, #566d9a 0deg 1.8deg, transparent 1.8deg 9deg); mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 6px)); }
+.count-face::after { inset: 14px; border: 1px solid #495875; }
+.count-number { font-size: clamp(4.4rem, 12vw, 6.05rem); line-height: .96; font-weight: 750; letter-spacing: -.065em; font-variant-numeric: tabular-nums; margin-inline: 8px; }
+.count-number[data-wide="true"] { font-size: 3.2rem; }
+.count-label { color: var(--muted); margin-top: 6px; font-size: .79rem; font-weight: 650; }
+.counter[data-active="true"] .count-face::after { border-color: var(--blue); }
+.count-number.confirmed { animation: confirm .45s ease-out; }
+@keyframes confirm { 0% { transform: scale(1); } 28% { color: var(--green); transform: scale(1.1); } 100% { transform: scale(1); } }
+.metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding: 11px 0 0; border-top: 1px solid var(--line); }
+.metrics div { padding: 0 9px; text-align: center; }
+.metrics div + div { border-left: 1px solid var(--line); }
+.metrics dt { color: var(--muted); font-size: .75rem; }
+.metrics dd { margin: 1px 0 0; font-size: .99rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.sensor { min-height: 83px; display: flex; gap: 10px; margin-block: 13px 10px; padding: 11px; background: var(--inset); border: 1px solid var(--line); border-radius: 11px; }
+.status-icon { color: var(--blue); flex-shrink: 0; margin-top: 2px; }
+#state { font-weight: 700; font-size: .88rem; }
+#hint, .caption { color: var(--muted); font-size: .82rem; }
+#hint { margin-top: 2px; }
+.phase { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); text-align: center; padding: 0; margin: 0 0 11px; gap: 6px; }
+.phase li { padding: 4px 2px; border: 1px solid var(--line); border-radius: 6px; font-size: .74rem; color: var(--muted); }
+.phase [aria-current="step"] { border-color: #6984ca; color: var(--text); background: #263654; font-weight: 700; }
+.controls, .select-row { display: grid; gap: 8px; }
+.controls { grid-template-columns: minmax(86px, .7fr) minmax(0, 1fr); align-items: end; }
+.exercise-field { margin-top: 10px; }
+.select-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+label, .field-title { display: block; color: var(--muted); font-size: .8rem; font-weight: 600; }
+button, input, select {
+  min-height: 44px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid #354057;
+  border-radius: 8px;
+  background: var(--inset);
+  color: var(--text);
+  font: inherit;
+}
+label input, label select { margin-top: 4px; }
+button, select, summary { cursor: pointer; touch-action: manipulation; }
+button { font-weight: 730; font-size: .89rem; transition: background-color .15s, border-color .15s; }
+button:hover:not(:disabled) { background: #25314a; border-color: var(--blue); }
+button:active:not(:disabled) { filter: brightness(.9); }
+button:disabled, input:disabled, select:disabled { opacity: .58; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.primary, .stop { grid-column: 1 / -1; }
+.primary { background: var(--button); color: #141d31; border-color: var(--button); }
+.primary:hover:not(:disabled) { background: #d3ddff; color: #141d31; }
+.stop { color: var(--red); }
+.message { display: block; min-height: 1.3em; margin-top: 5px; font-size: .76rem; color: var(--muted); }
+.message[data-error="true"], #gap { color: var(--amber); }
+.telemetry { grid-column: 1 / -1; }
+.telemetry-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(220px, 1fr); gap: 16px; margin-top: 12px; }
+.axes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin: 0; }
+.axes div { padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset); }
+.axes dt { font-weight: 700; font-size: .79rem; }
+.axes dd { margin: 0; font-size: .92rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.axis-x { color: #ffce90; }
+.axis-y { color: var(--green); }
+.axis-z { color: var(--blue); }
+.detector { min-width: 0; padding: 12px; background: var(--inset); border: 1px solid var(--line); border-radius: 9px; }
+.detector h3 { margin: 0; font-size: .92rem; }
+#detector-state { min-height: 3em; margin-top: 4px; font-size: .85rem; }
+.detector .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 7px; }
+.detector .metrics div { padding-inline: 5px; }
+.detector .metrics .curl-angle { margin-top: 6px; }
+#curl-angle-field { border-left: none; }
+#detector-outcome { color: var(--muted); font-size: .8rem; margin-top: 8px; }
+#detector-outcome[data-missed="true"] { color: var(--amber); }
+.ledger { grid-column: 2; grid-row: 3; }
+.replay { grid-column: 1; grid-row: 3; }
+.panel .caption { margin-top: 4px; }
+.empty { display: grid; place-items: center; text-align: center; min-height: 119px; padding: 12px; background: var(--inset); border: 1px dashed #354057; border-radius: 9px; color: var(--muted); font-size: .83rem; }
+.table-wrap, #history-empty { margin-top: 12px; }
+table { width: 100%; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
+th, td { padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: .83rem; }
+th { color: var(--muted); font-weight: 650; }
+td:last-child, th:last-child { text-align: right; }
+#gap { margin-top: 8px; font-size: .8rem; }
+.save { margin-top: 12px; }
+.select-row { margin-top: 12px; }
+.chart { position: relative; margin-top: 11px; border: 1px solid var(--line); border-radius: 10px; background: #101520; }
+canvas { display: block; width: 100%; height: 196px; }
+.chart-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 12px; text-align: center; color: var(--muted); font-size: .83rem; }
+#accel-chart { height: 156px; }
+.legend { gap: 14px; flex-wrap: wrap; margin-top: 9px; color: var(--muted); font-size: .75rem; }
+.legend span { gap: 5px; }
+.legend i { display: inline-block; width: 14px; border-top: 2px solid var(--green); }
+.legend .reference-line { border-color: var(--blue); border-top-style: dashed; }
+.check { display: flex; min-height: 44px; align-items: center; gap: 8px; }
+.check input { width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--blue); }
+#result { color: var(--text); min-height: 1.3em; }
+details { margin-top: 17px; }
+summary { display: flex; align-items: center; min-height: 44px; color: var(--muted); font-weight: 650; font-size: .86rem; width: fit-content; }
+summary::before { content: '+'; color: var(--blue); margin-right: 8px; }
+details[open] summary::before { content: '−'; }
+details p { color: var(--muted); max-width: 70ch; font-size: .85rem; }
+details p + p { margin-top: 6px; }
+@media (max-width: 720px) {
+  .shell { width: min(100% - 28px, 530px); }
+  .topbar { min-height: 59px; }
+  main { padding-block: 21px 34px; }
+  .intro { margin-bottom: 14px; }
+  .dashboard { display: flex; flex-direction: column; gap: 13px; }
+  .panel { width: 100%; padding: 15px; }
+  .telemetry-grid { grid-template-columns: 1fr; gap: 10px; }
+  .count-face { width: 164px; margin-block: 7px 10px; }
+  .count-number { font-size: 4.65rem; }
+  .count-label { font-size: .73rem; }
+  .metrics { padding-top: 8px; }
+  .select-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .select-row label:first-child { grid-column: 1 / -1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="shell topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg></span>
+      RepSense
+    </div>
+    <p class="connection" id="connection" role="status">Connecting</p>
+  </div>
+</header>
+<main class="shell">
+  <div class="intro">
+    <h1>Training dashboard</h1>
+    <p>Track your reps and review bar tilt.</p>
+  </div>
+  <div class="dashboard">
+    <section class="panel counter" id="counter" aria-labelledby="counter-title">
+      <div class="panel-heading">
+        <h2 id="counter-title">Live rep counter</h2>
+        <span class="set-tag" id="summary">No set started</span>
+      </div>
+      <div class="count-face">
+        <div>
+          <div class="count-number" id="rep-count" aria-hidden="true">0</div>
+          <span class="sr-only" id="rep-announcement" role="status" aria-atomic="true">0 reps completed</span>
+          <p class="count-label" aria-hidden="true">REPS COMPLETED</p>
+        </div>
+      </div>
+      <dl class="metrics">
+        <div><dt>Set load</dt><dd id="load">—</dd></div>
+        <div><dt>Latest rep</dt><dd id="latest">—</dd></div>
+        <div><dt>Current tilt</dt><dd id="tilt">—</dd></div>
+      </dl>
+    </section>
+    <section class="panel" aria-labelledby="controls-title">
+      <h2 id="controls-title">Set controls</h2>
+      <label class="exercise-field" for="exercise">Exercise
+        <select id="exercise">
+          <option value="bench">Bench press</option>
+          <option value="squat">Back squat</option>
+          <option value="curl">Bicep curl</option>
+        </select>
+      </label>
+      <div class="sensor">
+        <svg class="status-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M7 12h3l2-4 2 7 1-3h2"/></svg>
+        <div>
+          <p id="state" role="status">Connecting to RepSense…</p>
+          <p id="hint">Join the RepSense Wi-Fi network to start.</p>
+        </div>
+      </div>
+      <ol class="phase" aria-label="Rep detection phase">
+        <li id="phase-top">At top</li><li id="phase-down">Lowering</li><li id="phase-up">Returning</li>
+      </ol>
+      <div class="controls">
+        <label for="kg">Set load (kg)
+          <input id="kg" type="number" min="0" max="2000" step=".25" inputmode="decimal" value="0" required>
+        </label>
+        <button id="calibrate" type="button" disabled>Calibrate level</button>
+        <button id="start" type="button" class="primary" disabled>Start set</button>
+        <button id="stop" type="button" class="stop" hidden disabled>Stop set</button>
+      </div>
+      <output class="message" id="message"></output>
+    </section>
+    <section class="panel telemetry" aria-labelledby="telemetry-title">
+      <div class="panel-heading">
+        <h2 id="telemetry-title">Live accelerometer</h2>
+        <span class="set-tag" id="accel-link">Waiting for samples</span>
+      </div>
+      <p class="caption">Sensor axes in g, including gravity. The chart shows the last 8 seconds.</p>
+      <div class="telemetry-grid">
+        <div>
+          <dl class="axes">
+            <div><dt class="axis-x">X</dt><dd id="accel-x">—</dd></div>
+            <div><dt class="axis-y">Y</dt><dd id="accel-y">—</dd></div>
+            <div><dt class="axis-z">Z</dt><dd id="accel-z">—</dd></div>
+          </dl>
+          <div class="chart">
+            <canvas id="accel-chart" width="680" height="156" role="img" aria-label="Accelerometer history for X, Y, and Z over the last eight seconds"></canvas>
+            <p class="chart-empty" id="accel-empty">Waiting for accelerometer samples.</p>
+          </div>
+        </div>
+        <div class="detector">
+          <h3>What the detector sees</h3>
+          <p id="detector-state">Waiting for sensor data.</p>
+          <dl class="metrics">
+            <div><dt>Net acceleration</dt><dd id="accel-net">—</dd></div>
+            <div><dt id="travel-label">Estimated depth</dt><dd id="accel-depth">—</dd></div>
+            <div class="curl-angle" id="curl-angle-field" hidden><dt>Curl angle</dt><dd id="curl-angle">—</dd></div>
+            <div class="curl-angle" id="curl-peak-field" hidden><dt>Peak this attempt</dt><dd id="curl-peak">—</dd></div>
+          </dl>
+          <p id="detector-outcome" role="status">No attempts yet.</p>
+        </div>
+      </div>
+    </section>
+    <section class="panel ledger" aria-labelledby="ledger-title">
+      <h2 id="ledger-title">Rep history</h2>
+      <p class="caption" id="history-caption">Completed reps in this set.</p>
+      <p class="empty" id="history-empty">Your completed reps will appear here.</p>
+      <div class="table-wrap" id="history-table" hidden>
+        <table aria-label="Completed reps"><thead><tr><th scope="col">Rep</th><th scope="col">Duration</th><th scope="col">Peak tilt</th></tr></thead><tbody id="history"></tbody></table>
+      </div>
+      <p id="gap" role="status" hidden></p>
+      <button id="save" type="button" class="save" disabled>Save as reference</button>
+      <output class="message" id="save-message">Finish a set to save it on this device.</output>
+    </section>
+    <section class="panel replay" aria-labelledby="replay-title">
+      <h2 id="replay-title">Tilt replay</h2>
+      <p class="caption">Signed bar tilt over the course of a rep.</p>
+      <div class="select-row">
+        <label>Reference set<select id="library" disabled></select></label>
+        <label>Current rep<select id="current" disabled></select></label>
+        <label>Reference rep<select id="reference" disabled></select></label>
+      </div>
+      <div class="chart">
+        <canvas id="chart" width="680" height="196" role="img" aria-label="Signed bar tilt versus elapsed time"></canvas>
+        <p class="chart-empty" id="chart-empty">Complete a rep or select a reference to see its trace.</p>
+      </div>
+      <div class="legend"><span><i aria-hidden="true"></i>Current rep</span><span><i class="reference-line" aria-hidden="true"></i>Reference rep</span></div>
+      <label class="check"><input id="aligned" type="checkbox"> Both sets mounted with +X toward my right and +Z up</label>
+      <output id="result" class="message">Choose two reps to compare.</output>
+    </section>
+  </div>
+  <details>
+    <summary>How RepSense counts a rep</summary>
+    <p>Hold still in the starting position before the first rep. For bench press and back squat, start at the top. For bicep curl, start with the bar lowered. The counter advances after the bar moves away and returns to the starting position.</p>
+    <p>Current tilt shows the estimated bar angle relative to the position you calibrated. Peak tilt is the largest absolute angle recorded during a rep.</p>
+  </details>
+</main>
 <script>
-const el=id=>document.getElementById(id);
-let refs=JSON.parse(localStorage.getItem('repSenseRefs')||'[]'), reps=[], key='', cursor=0, count=0, load=0, active=false, id=1;
-function option(menu,text,value){menu.add(new Option(text,value))}
-function repOptions(menu,data){
- const old=menu.value;menu.replaceChildren();
- data.forEach((r,i)=>option(menu,'Rep '+r.seq+' · '+(r.ms/1000).toFixed(2)+' s · '+r.peak.toFixed(1)+'°',i));
- if(old && data[old])menu.value=old;else menu.selectedIndex=data.length-1;
+const el = id => document.getElementById(id);
+const storageKey = 'repSenseRefs';
+const historyLimit = 8;
+const phaseIds = ['phase-top', 'phase-down', 'phase-up'];
+const exercises = new Map([
+  ['bench', {name: 'Bench press', start: 'top', first: 'Lowering', last: 'Returning', direction: 'downward', returnDirection: 'upward', measure: 'depth'}],
+  ['squat', {name: 'Back squat', start: 'top', first: 'Lowering', last: 'Standing up', direction: 'downward', returnDirection: 'upward', measure: 'depth'}],
+  ['curl', {name: 'Bicep curl', start: 'bottom', first: 'Curling up', last: 'Lowering', direction: 'upward', returnDirection: 'downward', measure: 'lift'}]
+]);
+const exerciseFor = value => exercises.get(value) || exercises.get('bench');
+let refs = [];
+try {
+  const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
+  if (Array.isArray(saved)) refs = saved.filter(ref => Array.isArray(ref?.reps));
+} catch {
+  el('save-message').textContent = 'Saved references could not be loaded.';
 }
-function refOptions(){repOptions(el('reference'),refs[el('library').value]?.reps||[]);draw()}
-function libraries(){el('library').replaceChildren();refs.forEach((r,i)=>option(el('library'),r.name,i));el('library').selectedIndex=refs.length-1;refOptions()}
-function draw(){
- const a=reps[el('current').value],b=refs[el('library').value]?.reps[el('reference').value];
- const c=el('chart').getContext('2d');c.clearRect(0,0,680,280);
- const rows=[a,b].filter(Boolean), end=Math.max(1,...rows.map(r=>r.ms)), angle=Math.max(2,...rows.map(r=>r.peak));
- c.fillStyle='#cee1da';c.font='18px system-ui';c.fillText('+'+angle.toFixed(1)+'°',4,24);c.fillText('−'+angle.toFixed(1)+'°',4,244);
- c.fillText('0 s',65,272);c.fillText((end/1000).toFixed(2)+' s',595,272);
- c.strokeStyle='#65827a';c.beginPath();c.moveTo(65,132);c.lineTo(655,132);c.stroke();
- for(const [r,color] of [[b,'#80cfff'],[a,'#b4ed89']]){
-  if(!r)continue;c.strokeStyle=color;c.lineWidth=3;c.beginPath();
-  r.trace.forEach(([ms,deg],i)=>c[i?'lineTo':'moveTo'](65+590*ms/end,132-110*deg/angle));c.stroke();
- }
- const delta=(x,y,n,u)=>Math.abs(x-y).toFixed(n)+u+(x>=y?' more':' less');
- el('result').textContent=a&&b?'Rep '+a.seq+' vs reference rep '+b.seq+' · '+delta(a.ms/1000,b.ms/1000,2,' s')+' time · '+delta(a.peak,b.peak,1,'°')+' peak tilt.'+(el('aligned').checked?' Left-end dip: '+delta(a.high,b.high,1,'°')+'. Right-end dip: '+delta(-a.low,-b.low,1,'°')+'.':''):'Choose two reps to compare.';
+let reps = [], key = '', cursor = 0, missing = false, savedKey = '';
+let status = null, connected = false, triedConnection = false, followLatest = true;
+let requestId = 0, pending = '', busy = false, timer;
+let accelCursor = 0, accelPoints = [];
+const accelWindow = 8000;
+
+function text(id, value) {
+  const node = el(id);
+  if (node.textContent !== value) node.textContent = value;
 }
-async function request(op){
- const requestId=id++;const response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:requestId,op,after:cursor,kg:Number(el('kg').value)})});
- if(!response.ok)throw Error('Host busy or request failed');const r=await response.json();if(r.id!==requestId)throw Error('Acknowledgement mismatch');return r;
+
+function notice(id, message, error = false) {
+  text(id, message);
+  el(id).dataset.error = error;
 }
-let pending='',busy=false;
-async function poll(){
- if(busy)return;busy=true;
- try{
-  const op=pending||'status';pending='';
-  const r=await request(op), next=r.boot+'/'+r.set;
-  if(next!==key){key=next;cursor=0;reps=[];el('gap').textContent='';repOptions(el('current'),reps)}
-  else if(r.rep && r.rep.seq>cursor){if(r.gap)el('gap').textContent='History gap · missing reps '+(cursor+1)+'–'+(r.rep.seq-1);cursor=r.rep.seq;reps.push(r.rep);repOptions(el('current'),reps)}
-  count=r.count;active=r.active;load=r.kg;
-  el('state').textContent=r.error||(active?'Recording':r.cal?'Calibrating · hold level':r.ready?'Calibrated · ready':'Hold still and level to calibrate');
-  if(op!=='status')el('message').textContent=r.error||op+' acknowledged';
-  el('summary').textContent='Set '+r.set+' · '+load+' kg · '+count+' reps';
-  if(reps.length>1){
-   const times=reps.map(rep=>rep.ms), peaks=reps.map(rep=>rep.peak);
-   el('summary').textContent+=' · received reps span '+(Math.min(...times)/1000).toFixed(2)+'–'+(Math.max(...times)/1000).toFixed(2)+' s and '+Math.min(...peaks).toFixed(1)+'–'+Math.max(...peaks).toFixed(1)+'° peak tilt';
-  }
+
+function duration(rep) {
+  return (rep.ms / 1000).toFixed(2) + ' s';
+}
+
+function options(menu, items, label, selection, empty) {
+  menu.replaceChildren();
+  if (!items.length) menu.add(new Option(empty, ''));
+  items.forEach((item, index) => menu.add(new Option(label(item), index)));
+  menu.selectedIndex = items.length ? selection : 0;
+  menu.disabled = !items.length;
+}
+
+function repOptions(menu, items, follow) {
+  const selected = menu.value === '' ? -1 : Number(menu.value);
+  const next = !follow && selected >= 0 && selected < items.length ? selected : items.length - 1;
+  options(menu, items, rep => 'Rep ' + rep.seq + ' · ' + duration(rep), next, 'No reps');
+}
+
+function refOptions() {
+  const reference = refs[el('library').value];
+  repOptions(el('reference'), reference?.reps || [], true);
   draw();
- }catch(e){el('state').textContent='Disconnected · reconnect to RepSense';el('message').textContent=e.message}
- finally{busy=false;setTimeout(poll,cursor<count?50:450)}
 }
-document.querySelectorAll('[data-op]').forEach(btn=>btn.onclick=()=>{if(!pending && el('kg').reportValidity()){pending=btn.dataset.op;el('message').textContent='Command pending'}});
-el('save').onclick=()=>{
- if(active||!count||cursor!==count||reps.length!==count){el('message').textContent='Stop a complete set and wait for all reps before saving.';return}
- const updated=[...refs,{name:new Date().toLocaleString()+' · '+load+' kg',reps:[...reps]}];
- try{localStorage.setItem('repSenseRefs',JSON.stringify(updated));refs=updated;libraries();el('message').textContent='Reference saved'}catch{el('message').textContent='Browser storage full or unavailable'}
+
+function libraries() {
+  options(el('library'), refs, ref => ref.name, refs.length - 1, 'No saved sets');
+  refOptions();
+}
+
+function draw() {
+  const a = reps[el('current').value];
+  const b = refs[el('library').value]?.reps[el('reference').value];
+  const canvas = el('chart');
+  const width = canvas.clientWidth || 680;
+  const height = canvas.clientHeight || 196;
+  const density = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== width * density || canvas.height !== height * density) {
+    canvas.width = width * density;
+    canvas.height = height * density;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(density, 0, 0, density, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  el('chart-empty').hidden = Boolean(a || b);
+  const rows = [a, b].filter(Boolean);
+  if (rows.length) {
+    const end = Math.max(1, ...rows.map(rep => rep.ms));
+    const angle = Math.max(2, ...rows.map(rep => rep.peak));
+    const x0 = 51, x1 = width - 25, y0 = 17, y1 = height - 31;
+    const middle = (y0 + y1) / 2;
+    ctx.fillStyle = '#a7b3c9';
+    ctx.font = '12px system-ui';
+    ctx.fillText('+' + angle.toFixed(1) + '°', 8, y0 + 4);
+    ctx.fillText('0°', 8, middle + 4);
+    ctx.fillText('−' + angle.toFixed(1) + '°', 8, y1 + 4);
+    ctx.fillText('0 s', x0, height - 9);
+    ctx.textAlign = 'right';
+    ctx.fillText((end / 1000).toFixed(2) + ' s', x1, height - 9);
+    ctx.textAlign = 'left';
+    ctx.lineWidth = 1;
+    for (const y of [y0, middle, y1]) {
+      ctx.strokeStyle = y === middle ? '#56657d' : '#2a3241';
+      ctx.beginPath();
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x1, y);
+      ctx.stroke();
+    }
+    for (const [rep, color, dash] of [[b, '#a0b7ff', [5, 4]], [a, '#6de6ba', []]]) {
+      if (!rep) continue;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      rep.trace.forEach(([ms, deg], i) => {
+        const x = x0 + (x1 - x0) * ms / end;
+        const y = middle - (y1 - y0) * deg / (2 * angle);
+        if (i) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+      });
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+  const delta = (x, y, digits, unit) => {
+    const difference = Math.abs(x - y).toFixed(digits);
+    return Number(difference) === 0 ? 'same' : difference + unit + (x > y ? ' more' : ' less');
+  };
+  let comparison = 'Choose two reps to compare.';
+  if (a && b) {
+    comparison = 'Rep ' + a.seq + ' vs reference rep ' + b.seq + ' · ' +
+      delta(a.ms / 1000, b.ms / 1000, 2, ' s') + ' time · ' +
+      delta(a.peak, b.peak, 1, '°') + ' peak tilt.';
+    if (el('aligned').checked) {
+      comparison += ' Left-end dip: ' + delta(a.high, b.high, 1, '°') +
+        '. Right-end dip: ' + delta(-a.low, -b.low, 1, '°') + '.';
+    }
+  }
+  text('result', comparison);
+}
+
+function showHistory() {
+  const body = el('history');
+  body.replaceChildren();
+  for (const rep of reps.slice(-historyLimit).reverse()) {
+    const row = body.insertRow();
+    for (const value of ['#' + rep.seq, duration(rep), rep.peak.toFixed(1) + '°']) {
+      row.insertCell().textContent = value;
+    }
+  }
+  el('history-empty').hidden = Boolean(reps.length);
+  el('history-table').hidden = !reps.length;
+  text('history-caption', reps.length > historyLimit ? 'Latest ' + historyLimit + ' completed reps.' : 'Completed reps in this set.');
+  repOptions(el('current'), reps, followLatest);
+  draw();
+}
+
+function sensorOnline() {
+  return connected && Boolean(status?.online ?? !status?.error);
+}
+
+function drawAccel() {
+  const canvas = el('accel-chart');
+  const width = canvas.clientWidth || 680, height = canvas.clientHeight || 156;
+  const density = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== width * density || canvas.height !== height * density) {
+    canvas.width = width * density;
+    canvas.height = height * density;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(density, 0, 0, density, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  el('accel-empty').hidden = accelPoints.length > 1;
+  if (accelPoints.length < 2) return;
+
+  const margin = 52, end = width - 14, top = 14, bottom = height - 23;
+  const newest = accelPoints.at(-1)[0];
+  const max = Math.max(1250, ...accelPoints.flatMap(point => point.slice(1).map(Math.abs)));
+  const limit = Math.ceil(max / 250) * 250;
+  const posY = mg => top + (bottom - top) * (limit - mg) / (2 * limit);
+  ctx.font = '12px system-ui';
+  ctx.fillStyle = '#a7b3c9';
+  ctx.lineWidth = 1;
+  for (const [value, label] of [[limit, '+' + limit / 1000 + ' g'], [0, '0 g'], [-limit, '−' + limit / 1000 + ' g']]) {
+    const y = posY(value);
+    ctx.fillText(label, 6, y + 4);
+    ctx.strokeStyle = value === 0 ? '#56657d' : '#2a3241';
+    ctx.beginPath();
+    ctx.moveTo(margin, y);
+    ctx.lineTo(end, y);
+    ctx.stroke();
+  }
+  ctx.fillText('−8 s', margin, height - 6);
+  ctx.textAlign = 'right';
+  ctx.fillText('Now', end, height - 6);
+  ctx.textAlign = 'left';
+  for (const [axis, color, dash] of [[1, '#ffce90', []], [2, '#6de6ba', [6, 3]], [3, '#a0b7ff', [2, 3]]]) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    let previous;
+    for (const point of accelPoints) {
+      const x = end - (newest - point[0]) / accelWindow * (end - margin);
+      const y = posY(point[axis]);
+      if (previous !== undefined && point[0] - previous <= 120) ctx.lineTo(x, y);
+      else ctx.moveTo(x, y);
+      previous = point[0];
+    }
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+}
+
+function renderAccel(exercise) {
+  const data = sensorOnline() ? status.accel : null;
+  const signed = (number, digits) => (number > 0 ? '+' : '') + number.toFixed(digits);
+  text('accel-link', data ? 'Live · 25 Hz chart' : accelPoints.length ? 'Paused · last samples' : 'Waiting for samples');
+  for (const axis of ['x', 'y', 'z']) text('accel-' + axis, data ? signed(data[axis], 3) + ' g' : '—');
+  const calibrated = data && status.ready;
+  const curl = exercise.start === 'bottom';
+  const wave = curl && calibrated && data.curl;
+  const marked = wave && status.active && data.hold >= data.holdTarget;
+  el('curl-angle-field').hidden = !curl;
+  el('curl-peak-field').hidden = !curl;
+  text('curl-angle', marked ? wave.angle.toFixed(1) + '°' : '—');
+  text('curl-peak', marked && status.phase ? wave.peak.toFixed(1) + '°' : '—');
+  text('travel-label', curl ? 'Estimated lift' : 'Estimated depth');
+  text('accel-net', calibrated ? signed(data.net, 3) + ' m/s²' : '—');
+  text('accel-depth', calibrated && status.active && status.phase ? data.depth.toFixed(1) + ' cm' : '—');
+  let state = data ? 'Calibrate and start a set to see rep detection.' : 'Waiting for sensor data.';
+  if (calibrated && status.active) {
+    if (status.phase === 0) {
+      const threshold = curl ? 'above +' : 'below −';
+      state = data.hold < data.holdTarget ? 'Waiting for a steady hold at the ' + exercise.start + '.' :
+        'Waiting for ' + exercise.direction + ' acceleration ' + threshold + data.startThreshold.toFixed(2) + ' m/s²' +
+        (wave ? ' or ' + wave.start + '° of curl rotation.' : '.');
+    } else if (status.phase === 1) {
+      state = wave?.tracking ? 'Peak detected so far · waiting for the angle to fall by ' + wave.turn + '° to confirm the top.' :
+        wave && data.depth < data.minDepth ? 'Curling up · waiting for ' + wave.minPeak + '° of rotation or ' + data.minDepth + ' cm of estimated lift.' :
+        data.depth < data.minDepth ? exercise.first + ' · waiting for ' + data.minDepth + ' cm of estimated ' + exercise.measure + '.' :
+        'Minimum travel reached · waiting for ' + exercise.returnDirection + ' motion.';
+    } else if (status.phase === 2) {
+      state = wave?.tracking ? 'Top confirmed · lower to within ' + wave.bottom + '° of your starting angle.' :
+        data.toTop >= .1 ? exercise.last + ' · about ' + data.toTop.toFixed(1) + ' cm to the detection threshold.' :
+        'Near the ' + exercise.start + ' · waiting for the bar to settle or reverse.';
+    }
+  }
+  text('detector-state', state);
+  const recorded = exerciseFor(status?.exercise);
+  const outcomes = [
+    'No attempts yet.', 'Last attempt counted.', recorded.measure === 'depth' ?
+      'Last attempt missed · estimated depth was too shallow.' : 'Last attempt missed · estimated lift was too short.',
+    'Last attempt missed · ' + recorded.returnDirection + ' motion was not detected in time.',
+    'Last attempt missed · return to the ' + recorded.start + ' was not confirmed in time.',
+    'Last attempt missed · the sensor stream had a gap.'
+  ];
+  text('detector-outcome', data ? outcomes[data.outcome] || outcomes[0] : '');
+  el('detector-outcome').dataset.missed = Boolean(data && data.outcome > 1);
+}
+
+function render() {
+  const online = sensorOnline();
+  const active = Boolean(status?.active);
+  const calibrating = Boolean(status?.cal);
+  const count = status?.count || 0;
+  const ready = Boolean(status?.ready);
+  const exercise = exerciseFor(active ? status.exercise : el('exercise').value);
+  const linkLabel = !connected ? (triedConnection ? 'Reconnecting' : 'Connecting') : online ? 'Sensor online' : 'Sensor offline';
+  text('connection', linkLabel);
+  el('connection').dataset.state = online ? 'online' : 'offline';
+  el('counter').dataset.active = online && active;
+  text('summary', status?.set ? 'Set ' + status.set + ' · ' + exerciseFor(status.exercise).name : 'No set started');
+  const nextCount = String(count);
+  if (el('rep-count').textContent !== nextCount) {
+    text('rep-count', nextCount);
+    text('rep-announcement', nextCount + (count === 1 ? ' rep completed' : ' reps completed'));
+    el('rep-count').dataset.wide = nextCount.length > 3;
+  }
+  text('load', status?.set ? status.kg + ' kg' : '—');
+  const latest = reps.at(-1);
+  text('latest', latest && latest.seq === count ? duration(latest) : '—');
+  text('tilt', online && ready && Number.isFinite(status.tilt) ?
+    (status.tilt > 0 ? '+' : '') + status.tilt.toFixed(1) + '°' : '—');
+
+  const phase = online && active && Number.isInteger(status.phase) ? status.phase : -1;
+  text('phase-top', exercise.start === 'top' ? 'At top' : 'At bottom');
+  text('phase-down', exercise.first);
+  text('phase-up', exercise.last);
+  for (const [index, id] of phaseIds.entries()) {
+    if (index === phase) el(id).setAttribute('aria-current', 'step');
+    else el(id).removeAttribute('aria-current');
+  }
+  let title = 'Ready to start', hint = exercise.start === 'top' ?
+    'Unrack, hold at the top, then start the set.' : 'Start the set with the bar held still at the bottom.';
+  if (!connected) {
+    title = triedConnection ? 'Disconnected · reconnecting' : 'Connecting to RepSense…';
+    hint = status ? 'The counter shows the last received total.' : 'Join the RepSense Wi-Fi network to start.';
+  } else if (!online) {
+    title = 'Sensor offline';
+    hint = 'Check the sensor wiring and USB power.';
+  } else if (active) {
+    title = 'Recording set';
+    const hints = [count ? 'Ready for the next rep.' : 'Hold still at the ' + exercise.start + ' briefly before your first rep.',
+      exercise.first + ' detected.', 'Return to the ' + exercise.start + ' to complete the rep.'];
+    hint = hints[phase] || 'Complete a rep to update the count.';
+  } else if (calibrating) {
+    title = 'Calibrating · hold level';
+    hint = 'Keep the sensor flat and still until calibration finishes.';
+  } else if (!ready) {
+    title = 'Calibration needed';
+    hint = 'Place the sensor flat and tap Calibrate level.';
+  } else if (status.set) {
+    title = 'Set stopped';
+    hint = 'Save this set as a reference or start a new one.';
+  }
+  text('state', title);
+  text('hint', hint);
+
+  el('calibrate').disabled = !online || active || calibrating || Boolean(pending);
+  el('start').hidden = active;
+  el('start').disabled = !online || !ready || Boolean(pending);
+  el('stop').hidden = !active;
+  el('stop').disabled = !connected || Boolean(pending);
+  el('kg').disabled = active || Boolean(pending);
+  el('exercise').disabled = active || Boolean(pending);
+
+  const sameSave = Boolean(key) && savedKey === key;
+  el('save').disabled = !connected || active || !count || missing || reps.length !== count || sameSave;
+  if (el('save-message').dataset.error !== 'true') {
+    text('save-message', sameSave ? 'Saved on this device.' :
+      missing ? 'This set is missing traces and cannot be saved.' :
+      count && reps.length !== count ? 'Receiving completed rep traces…' :
+      !active && count ? 'Saves this set on this device.' : 'Finish a set to save it on this device.');
+  }
+  renderAccel(exercise);
+}
+
+async function request(op) {
+  const id = ++requestId;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch('/api', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id, op, after: cursor, accelAfter: accelCursor, kg: Number(el('kg').value),
+        exercise: el('exercise').value || 'bench'}),
+      signal: controller.signal
+    });
+    if (response.status === 503) throw Error('RepSense is busy. Check the set status before retrying.');
+    if (!response.ok) throw Error('RepSense could not process the request.');
+    const reply = await response.json();
+    if (reply.id !== id) throw Error('The reply did not match the request.');
+    return reply;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function poll() {
+  if (busy) return;
+  busy = true;
+  const op = pending || 'status';
+  try {
+    const reply = await request(op);
+    const previous = status;
+    const next = reply.boot + '/' + reply.set;
+    const newSet = next !== key;
+    let historyChanged = newSet;
+    connected = true;
+    if (previous && reply.boot !== previous.boot) {
+      accelCursor = 0;
+      accelPoints = [];
+      drawAccel();
+    }
+    if (reply.accel) {
+      accelCursor = reply.accel.seq;
+      const start = accelPoints.at(-1)?.[0] ?? -1;
+      const points = reply.accel.points.filter(point => point[0] > start);
+      if (points.length) {
+        const cutoff = points.at(-1)[0] - accelWindow;
+        accelPoints = [...accelPoints, ...points].filter(point => point[0] >= cutoff);
+        drawAccel();
+      }
+    }
+    if (newSet) {
+      key = next;
+      if (reply.set && exercises.has(reply.exercise)) el('exercise').value = reply.exercise;
+      cursor = 0;
+      reps = [];
+      missing = false;
+      followLatest = true;
+      el('gap').hidden = true;
+      notice('save-message', '');
+    }
+    if (reply.rep?.seq > cursor) {
+      if (reply.gap) {
+        const range = (cursor + 1) + '–' + (reply.rep.seq - 1);
+        text('gap', missing ? el('gap').textContent + ', ' + range : 'Missing traces for reps ' + range);
+        missing = true;
+        el('gap').hidden = false;
+      }
+      cursor = reply.rep.seq;
+      reps.push(reply.rep);
+      historyChanged = true;
+    }
+    status = reply;
+    if (op !== 'status') notice('message', reply.error || {
+      start: 'Set started.', stop: 'Set stopped.', calibrate: 'Calibration started.'
+    }[op], Boolean(reply.error));
+    if (op === 'status' && previous?.cal && reply.ready && !reply.cal) {
+      notice('message', 'Calibrated · ready.');
+    }
+    if (historyChanged) showHistory();
+    if (!newSet && previous && reply.count > previous.count) {
+      el('rep-count').classList.remove('confirmed');
+      void el('rep-count').offsetWidth;
+      el('rep-count').classList.add('confirmed');
+    }
+  } catch {
+    connected = false;
+    if (op !== 'status') notice('message',
+      'Could not confirm the command. Check the set status before retrying.', true);
+  } finally {
+    triedConnection = true;
+    if (op !== 'status') pending = '';
+    busy = false;
+    render();
+    const catchingUp = cursor < (status?.count || 0);
+    timer = setTimeout(poll, pending ? 0 : !connected ? 700 : catchingUp ? 60 : status?.active ? 140 : 330);
+  }
+}
+
+function queue(op) {
+  if (pending || el(op).disabled || (op === 'start' && !el('kg').reportValidity())) return;
+  pending = op;
+  notice('message', {calibrate: 'Requesting calibration…', start: 'Starting set…', stop: 'Stopping set…'}[op]);
+  render();
+  if (!busy) {
+    clearTimeout(timer);
+    poll();
+  }
+}
+
+for (const op of ['calibrate', 'start', 'stop']) el(op).onclick = () => queue(op);
+el('exercise').onchange = render;
+el('save').onclick = () => {
+  if (el('save').disabled) return;
+  const updated = [...refs, {
+    name: exerciseFor(status.exercise).name + ' · ' + new Date().toLocaleString() + ' · ' + status.kg + ' kg',
+    reps: [...reps]
+  }];
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(updated));
+    refs = updated;
+    savedKey = key;
+    notice('save-message', 'Saved on this device.');
+    libraries();
+    render();
+  } catch {
+    notice('save-message', 'Browser storage is full or unavailable.', true);
+  }
 };
-el('library').onchange=refOptions;for(const name of ['current','reference','aligned'])el(name).onchange=draw;
-libraries();poll();
-</script></html>
+el('library').onchange = refOptions;
+el('current').onchange = () => { followLatest = false; draw(); };
+for (const id of ['reference', 'aligned']) el(id).onchange = draw;
+window.addEventListener('resize', () => { draw(); drawAccel(); });
+repOptions(el('current'), [], true);
+libraries();
+poll();
+</script>
+</body>
+</html>

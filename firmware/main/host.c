@@ -4,11 +4,14 @@
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 #include "shared.h"
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 extern const char page[] asm("_binary_index_html_start");
+static const char *const exercise_names[] = {
+    [BENCH_PRESS] = "bench", [BACK_SQUAT] = "squat", [BICEP_CURL] = "curl"};
 void timing_log(void);
 static esp_err_t index_page(httpd_req_t *req) {
   return httpd_resp_sendstr(req, page);
@@ -36,6 +39,8 @@ static esp_err_t api(httpd_req_t *req) {
   const char *op = cJSON_GetStringValue(cJSON_GetObjectItem(j, "op"));
   double id = cJSON_GetNumberValue(cJSON_GetObjectItem(j, "id"));
   double after = cJSON_GetNumberValue(cJSON_GetObjectItem(j, "after"));
+  const cJSON *accel_after = cJSON_GetObjectItem(j, "accelAfter");
+  double accel_cursor = cJSON_GetNumberValue(accel_after);
   double kg = cJSON_GetNumberValue(cJSON_GetObjectItem(j, "kg"));
   Command c = {0};
   const char *names[] = {"status", "calibrate", "start", "stop"};
@@ -43,16 +48,36 @@ static esp_err_t api(httpd_req_t *req) {
   while (op && i < 4 && strcmp(op, names[i]))
     i++;
   bool valid = op && i < 4 && id >= 1 && id <= 2147483647 && floor(id) == id;
-  if (i == START)
+  if (i == START) {
     valid = valid && kg >= 0 && kg <= 2000;
+    const cJSON *item = cJSON_GetObjectItem(j, "exercise");
+    if (item) {
+      const char *name = cJSON_GetStringValue(item);
+      bool matched = false;
+      for (size_t e = 0; name && e < sizeof exercise_names / sizeof *exercise_names; e++) {
+        if (strcmp(name, exercise_names[e]) == 0) {
+          c.exercise = (Exercise)e;
+          matched = true;
+          break;
+        }
+      }
+      valid = valid && matched;
+    }
+  }
   if (i == STATUS)
     valid = valid && after >= 0 && after <= 2147483646 && floor(after) == after;
+  if (accel_after)
+    valid = valid && cJSON_IsNumber(accel_after) && accel_cursor >= 0 &&
+            accel_cursor <= UINT32_MAX && floor(accel_cursor) == accel_cursor;
+  c.wants_accel = accel_after != NULL;
   cJSON_Delete(j);
   if (!valid)
     return bad(req);
   static uint32_t ticket;
   c.id = ++ticket;
   c.op = i;
+  if (c.wants_accel)
+    c.after_accel = (uint32_t)accel_cursor;
   if (i == START)
     c.kg = kg;
   if (i == STATUS)
@@ -75,9 +100,33 @@ static esp_err_t api(httpd_req_t *req) {
   int used = snprintf(
       out, sizeof out,
       "{\"id\":%u,\"boot\":%u,\"set\":%d,\"count\":%d,\"kg\":%.2f,\"active\":%"
-      "d,\"ready\":%d,\"cal\":%d,\"gap\":%d,\"error\":\"%s\"",
+      "d,\"ready\":%d,\"cal\":%d,\"gap\":%d,\"online\":%d,\"phase\":%d,"
+      "\"tilt\":%.1f,\"exercise\":\"%s\",\"error\":\"%s\"",
       (unsigned)id, (unsigned)r.boot, r.set, r.count, r.kg, r.active, r.ready,
-      r.cal, r.gap, r.error ? r.error : "");
+      r.cal, r.gap, r.online, r.phase, r.tilt, exercise_names[r.exercise], r.error ? r.error : "");
+  if (r.has_accel) {
+    used += snprintf(out + used, sizeof out - used,
+        ",\"accel\":{\"seq\":%" PRIu32 ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,"
+        "\"net\":%.3f,\"depth\":%.1f,\"toTop\":%.1f,\"hold\":%d,\"outcome\":%d,"
+        "\"startThreshold\":%.2f,\"minDepth\":%.0f,\"holdTarget\":%d",
+        r.accel_seq, r.latest.x, r.latest.y, r.latest.z, r.accel, r.depth_cm,
+        r.return_cm, r.quiet, (int)r.outcome, start_accel(r.exercise), 100.f * min_travel(r.exercise),
+        START_QUIET_SAMPLES);
+    if (r.exercise == BICEP_CURL) {
+      used += snprintf(out + used, sizeof out - used,
+          ",\"curl\":{\"angle\":%.1f,\"peak\":%.1f,\"tracking\":%d,"
+          "\"start\":%.0f,\"minPeak\":%.0f,\"turn\":%.0f,\"bottom\":%.0f}",
+          r.curl_angle, r.curl_peak, r.curl_uses_angle, CURL_START_ANGLE,
+          CURL_PEAK_ANGLE, CURL_TURN_ANGLE, CURL_BOTTOM_ANGLE);
+    }
+    used += snprintf(out + used, sizeof out - used, ",\"points\":[");
+    for (uint32_t i = 0; i < r.accel_count; i++) {
+      const AccelPoint *point = &r.accel_points[i];
+      used += snprintf(out + used, sizeof out - used,
+          "%s[%" PRIu32 ",%d,%d,%d]", i ? "," : "", point->ms, point->x, point->y, point->z);
+    }
+    used += snprintf(out + used, sizeof out - used, "]}");
+  }
   Rep *p = &r.rep;
   if (p->seq) {
     used += snprintf(out + used, sizeof out - used,

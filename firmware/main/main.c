@@ -16,6 +16,10 @@ static QueueHandle_t samples;
 static TaskHandle_t reader;
 static i2c_master_dev_handle_t imu;
 static Motion motion;
+static Sample latest;
+static AccelPoint accel_points[ACCEL_POINTS];
+static uint32_t accel_seq;
+static int64_t next_accel_sample;
 #define HISTORY 16
 static Rep history[HISTORY];
 static uint32_t boot;
@@ -49,16 +53,17 @@ static esp_err_t setup_sensor(void) {
                                  .glitch_ignore_cnt = 7,
                                  .flags.enable_internal_pullup = true};
   ESP_ERROR_CHECK(i2c_new_master_bus(&cfg, &bus));
-  esp_err_t err = i2c_master_probe(bus, MPU_ADDR, 8);
-  if (err != ESP_OK) {
-    ESP_LOGE("MPU", "No ACK at 0x%02x: check AD0, 3V3, SDA/SCL", MPU_ADDR);
-    return err;
+  for (unsigned attempt = 0; i2c_master_probe(bus, MPU_ADDR, 8) != ESP_OK;
+       attempt++) {
+    if (attempt % 10 == 0)
+      ESP_LOGW("MPU", "No ACK at 0x%02x: check AD0, 3V3, SDA/SCL", MPU_ADDR);
+    vTaskDelay(pdMS_TO_TICKS(500));
   }
   i2c_device_config_t dev = {.device_address = MPU_ADDR,
                              .scl_speed_hz = 400000};
   ESP_ERROR_CHECK(i2c_master_bus_add_device(bus, &dev, &imu));
   uint8_t who = 0, reg = 0x75;
-  err = i2c_master_transmit_receive(imu, &reg, 1, &who, 1, 8);
+  esp_err_t err = i2c_master_transmit_receive(imu, &reg, 1, &who, 1, 8);
   if (err != ESP_OK || who != 0x68) {
     ESP_LOGE("MPU", "WHO_AM_I=0x%02x expected 0x68 (%s)", who,
              esp_err_to_name(err));
@@ -77,6 +82,10 @@ static esp_err_t setup_sensor(void) {
 }
 static int16_t word(uint8_t *p) { return (int16_t)((p[0] << 8) | p[1]); }
 static void acquire(void *unused) {
+  if (setup_sensor() != ESP_OK) {
+    vTaskDelete(NULL);
+    return;
+  }
   reader = xTaskGetCurrentTaskHandle();
   gpio_config_t pin = {.pin_bit_mask = 1ULL << INT_PIN,
                        .mode = GPIO_MODE_INPUT,
@@ -109,7 +118,8 @@ static void acquire(void *unused) {
       continue;
     }
     Sample s = {now, word(b) / 16384.f, word(b + 2) / 16384.f,
-                word(b + 4) / 16384.f, word(b + 10) / 131.f};
+                word(b + 4) / 16384.f, word(b + 10) / 131.f,
+                word(b + 8) / 131.f, word(b + 12) / 131.f};
     captured++;
     online = true;
     if (!xQueueSend(samples, &s, 0))
@@ -121,7 +131,9 @@ static void command(Command c) {
   if (c.op == CAL && !motion.active && online)
     calibrate(&motion);
   else if (c.op == START && motion.ready && !motion.active && online) {
+    motion.exercise = c.exercise;
     arm(&motion, true);
+    motion.outcome = REP_NONE;
     set++;
     count = 0;
     kg = c.kg;
@@ -137,6 +149,29 @@ static void command(Command c) {
   r.active = motion.active;
   r.ready = motion.ready;
   r.cal = motion.cal != 0;
+  r.online = online;
+  r.phase = motion.phase;
+  r.exercise = motion.exercise;
+  r.tilt = motion.tilt;
+  if (c.wants_accel && r.online && latest.us &&
+      esp_timer_get_time() - latest.us <= 100000) {
+    r.has_accel = true;
+    r.latest = latest;
+    r.accel_seq = accel_seq;
+    const uint32_t available = accel_seq < ACCEL_POINTS ? accel_seq : ACCEL_POINTS;
+    const uint32_t pending = c.after_accel <= accel_seq ? accel_seq - c.after_accel : available;
+    r.accel_count = pending < available ? pending : available;
+    for (uint32_t i = 0; i < r.accel_count; i++)
+      r.accel_points[i] = accel_points[(accel_seq - r.accel_count + i) % ACCEL_POINTS];
+    r.accel = motion.accel;
+    r.depth_cm = motion.phase ? -100.f * motion.furthest : 0;
+    r.return_cm = motion.phase == 2 ? fmaxf(0, 100.f * (.2f * motion.furthest - motion.pos)) : 0;
+    r.curl_angle = motion.curl_angle;
+    r.curl_peak = motion.curl_peak;
+    r.curl_uses_angle = motion.curl_uses_angle;
+    r.quiet = motion.quiet;
+    r.outcome = motion.outcome;
+  }
   r.first = count > HISTORY ? count - HISTORY + 1 : 1;
   if (c.op == STATUS && c.after < count) {
     int seq = c.after + 1;
@@ -150,6 +185,7 @@ static void command(Command c) {
 }
 static void process(void *unused) {
   int64_t until = 0;
+  int64_t next_cal_log = 0;
   bool led = false;
   for (;;) {
     Command c;
@@ -158,14 +194,29 @@ static void process(void *unused) {
     Sample s;
     bool got = xQueueReceive(samples, &s, pdMS_TO_TICKS(15));
     if (got) {
+      latest = s;
+      if (s.us >= next_accel_sample) {
+        accel_points[accel_seq++ % ACCEL_POINTS] = (AccelPoint){
+            s.us / 1000, lroundf(s.x * 1000), lroundf(s.y * 1000), lroundf(s.z * 1000)};
+        next_accel_sample = s.us - s.us % 40000 + 40000;
+      }
       unsigned delay = esp_timer_get_time() - s.us;
       maximum(&max_delay, delay);
       if (delay > 10000)
         late++;
+      int64_t previous_cal_sample = motion.cal ? motion.last : 0;
       if (step(&motion, s)) {
         motion.rep.seq = ++count;
         history[(count - 1) % HISTORY] = motion.rep;
         until = s.us + 150000;
+      }
+      // The first sample has no interval to check. Limit logs during a stall.
+      if (previous_cal_sample && motion.cal == 1 && s.us >= next_cal_log) {
+        ESP_LOGI("calibration",
+                 "Rejected sample: accel_g=(%.3f, %.3f, %.3f) gyro_y_dps=%.2f "
+                 "interval_us=%" PRId64,
+                 s.x, s.y, s.z, s.gy, s.us - previous_cal_sample);
+        next_cal_log = s.us + 1000000;
       }
     }
     int64_t now = esp_timer_get_time();
@@ -200,12 +251,9 @@ void app_main(void) {
   replies = xQueueCreate(1, sizeof(Reply));
   configASSERT(samples && commands && replies);
   ESP_ERROR_CHECK(gpio_set_direction(LED_PIN, GPIO_MODE_OUTPUT));
-  esp_err_t sensor = setup_sensor();
-  if (sensor == ESP_OK) {
-    BaseType_t ok =
-        xTaskCreatePinnedToCore(acquire, "imu", 4096, NULL, 12, NULL, 1);
-    configASSERT(ok);
-  }
+  BaseType_t acquisition =
+      xTaskCreatePinnedToCore(acquire, "imu", 4096, NULL, 12, NULL, 1);
+  configASSERT(acquisition == pdPASS);
   BaseType_t ok =
       xTaskCreatePinnedToCore(process, "reps", 6144, NULL, 8, NULL, 1);
   configASSERT(ok);
