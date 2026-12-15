@@ -41,7 +41,31 @@ static float curl_angle(const Motion *m) {
   float dot = m->curl_start_x * m->up_x + m->curl_start_y * m->up_y + m->curl_start_z * m->up_z;
   return atan2f(sqrtf(x * x + y * y + z * z), dot) * 57.29578f;
 }
+// Choose once per calibration attempt. Rolling during a curl must never switch axes.
+static Mount detect_mount(Sample s) {
+  if (fabsf(s.x) > fabsf(s.z) && fabsf(s.x) > fabsf(s.y))
+    return s.x > 0 ? X_UP : X_DOWN;
+  if (fabsf(s.y) > fabsf(s.z))
+    return s.y > 0 ? Y_UP : Y_DOWN;
+  return Z_UP;
+}
+
+// Right-handed bar frame: X along the shaft, Z up at calibration.
+static Sample bar_frame(Sample s, Mount mount) {
+  if (mount == Z_UP)
+    return s;
+  float sign = (mount == X_UP || mount == Y_UP) ? 1.f : -1.f;
+  if (mount == X_UP || mount == X_DOWN)
+    return (Sample){.us = s.us, .x = s.y, .y = sign * s.z, .z = sign * s.x,
+                    .gx = s.gy, .gy = sign * s.gz, .gz = sign * s.gx};
+  return (Sample){.us = s.us, .x = s.x, .y = -sign * s.z, .z = sign * s.y,
+                  .gx = s.gx, .gy = -sign * s.gz, .gz = sign * s.gy};
+}
+
 bool step(Motion *m, Sample s) {
+  if (m->cal == 1)
+    m->mount = detect_mount(s);
+  s = bar_frame(s, m->mount);
   float norm = sqrtf(s.x * s.x + s.y * s.y + s.z * s.z);
   float pitch = atan2f(s.x, hypotf(s.y, s.z)) * 57.29578f;
   float dt = (s.us - m->last) * 1e-6f;

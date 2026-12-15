@@ -21,7 +21,9 @@ typedef struct {
   float peak, low, high;
   int16_t time[POINTS], angle[POINTS];
 } Rep;
+typedef enum { Z_UP, X_UP, X_DOWN, Y_UP, Y_DOWN } Mount;
 typedef struct {
+  Mount mount;
   int phase, quiet, cal;
   Exercise exercise;
   RepOutcome outcome;

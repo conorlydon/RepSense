@@ -213,9 +213,9 @@ static void process(void *unused) {
       // The first sample has no interval to check. Limit logs during a stall.
       if (previous_cal_sample && motion.cal == 1 && s.us >= next_cal_log) {
         ESP_LOGI("calibration",
-                 "Rejected sample: accel_g=(%.3f, %.3f, %.3f) gyro_y_dps=%.2f "
+                 "Rejected sample: accel_g=(%.3f, %.3f, %.3f) gyro_dps=(%.2f, %.2f, %.2f) "
                  "interval_us=%" PRId64,
-                 s.x, s.y, s.z, s.gy, s.us - previous_cal_sample);
+                 s.x, s.y, s.z, s.gx, s.gy, s.gz, s.us - previous_cal_sample);
         next_cal_log = s.us + 1000000;
       }
     }

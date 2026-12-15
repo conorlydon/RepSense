@@ -288,7 +288,7 @@ details p + p { margin-top: 6px; }
         <p class="chart-empty" id="chart-empty">Complete a rep or select a reference to see its trace.</p>
       </div>
       <div class="legend"><span><i aria-hidden="true"></i>Current rep</span><span><i class="reference-line" aria-hidden="true"></i>Reference rep</span></div>
-      <label class="check"><input id="aligned" type="checkbox"> Both sets mounted with +X toward my right and +Z up</label>
+      <label class="check"><input id="aligned" type="checkbox"> Raising the right end gives positive tilt in both sets</label>
       <output id="result" class="message">Choose two reps to compare.</output>
     </section>
   </div>
@@ -599,10 +599,10 @@ function render() {
     hint = hints[phase] || 'Complete a rep to update the count.';
   } else if (calibrating) {
     title = 'Calibrating · hold level';
-    hint = 'Keep the sensor flat and still until calibration finishes.';
+    hint = 'Keep the bar level and still until calibration finishes.';
   } else if (!ready) {
     title = 'Calibration needed';
-    hint = 'Place the sensor flat and tap Calibrate level.';
+    hint = 'Hold the bar level and tap Calibrate level. The board can stand on edge.';
   } else if (status.set) {
     title = 'Set stopped';
     hint = 'Save this set as a reference or start a new one.';

@@ -150,7 +150,36 @@ static void curl_without_rotation(void) {
     completed += step(&detector, (Sample){us += 10000, 0, 0, .956f, 1.6f, 0, 0});
   assert(completed == 1);
 }
+static void edge_mount(bool x_vertical, int sign) {
+  Motion detector = {0};
+  calibrate(&detector);
+  Sample s = {.x = x_vertical ? sign : 0, .y = x_vertical ? 0 : sign};
+  for (int i = 0; i < 110; i++) {
+    s.us += 10000;
+    step(&detector, s);
+  }
+  assert(detector.ready && fabsf(detector.tilt) < .01f);
+  // Raise the right end by 10 degrees in half a second.
+  s.gz = x_vertical ? -20 * sign : 20 * sign;
+  for (int i = 1; i <= 50; i++) {
+    float angle = i * .2f * .017453293f;
+    s.x = x_vertical ? sign * cosf(angle) : sinf(angle);
+    s.y = x_vertical ? sinf(angle) : sign * cosf(angle);
+    s.us += 10000;
+    step(&detector, s);
+  }
+  assert(fabsf(detector.tilt - 10) < .05f);
+  // A different axis becoming vertical during motion must not change the mount.
+  Mount initial = detector.mount;
+  step(&detector, (Sample){.us = s.us + 10000, .z = 1});
+  assert(detector.mount == initial);
+}
+
 int main(void) {
+  edge_mount(true, 1);
+  edge_mount(true, -1);
+  edge_mount(false, 1);
+  edge_mount(false, -1);
   continuous_set(BENCH_PRESS, -.004f);
   continuous_set(BENCH_PRESS, .004f);
   continuous_set(BACK_SQUAT, .004f);
