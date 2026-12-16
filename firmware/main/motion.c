@@ -1,6 +1,7 @@
 #include "motion.h"
 #include <math.h>
 #include <string.h>
+#define REP_COOLDOWN_US 1500000
 #define START_QUIET_ACCEL 0.22f
 void calibrate(Motion *m) {
   Exercise exercise = m->exercise;
@@ -9,6 +10,8 @@ void calibrate(Motion *m) {
   m->cal = 1;
 }
 void arm(Motion *m, bool active) {
+  if (!active || !m->active)
+    m->next_count_us = 0;
   m->active = active;
   m->phase = 0;
   m->quiet = 0;
@@ -215,11 +218,15 @@ static bool detect_rep(Motion *m, Sample s, float dt, float vertical, bool still
     if (r->time[r->n - 1] != ms)
       point(m, ms);
     r->ms = ms;
-    m->outcome = REP_COUNTED;
     bool used_angle = m->curl_uses_angle;
     arm(m, true);
     m->quiet = START_QUIET_SAMPLES;
     m->curl_angle_lock = used_angle;
+    // Discard rapid returns, but keep tracking the next lift from its start.
+    if (s.us < m->next_count_us)
+      return false;
+    m->next_count_us = s.us + REP_COOLDOWN_US;
+    m->outcome = REP_COUNTED;
     return true;
   }
   return false;

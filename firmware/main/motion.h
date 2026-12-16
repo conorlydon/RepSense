@@ -30,7 +30,7 @@ typedef struct {
   Exercise exercise;
   RepOutcome outcome;
   bool ready, active, curl_uses_angle, curl_angle_lock;
-  int64_t last, start, warning;
+  int64_t last, start, warning, next_count_us;
   float zero, bias, gravity, rest_g, tilt, accel, v, pos, furthest;
   float bias_x, bias_z, up_x, up_y, up_z;
   float curl_start_x, curl_start_y, curl_start_z, curl_angle, curl_peak;

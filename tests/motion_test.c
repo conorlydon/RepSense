@@ -221,5 +221,16 @@ int main(void) {
   arm(&m, false);
   stroke(35, 0, 0);
   assert(events == 2); // rack after stop
+  // Each cycle takes 1.2 s. Ignore the second without delaying the third.
+  arm(&m, true);
+  samples(60, 0, 0);
+  for (int i = 0; i < 3; i++) {
+    samples(30, -2, 0);
+    samples(60, 2, 0);
+    samples(30, -2, 0);
+    samples(1, 0, 0);
+    assert(events == (i == 2 ? 4 : 3));
+    assert(m.phase == 0);
+  }
   puts("PASS synthetic: bench press, back squat, curl arc, partial, timeout, unrack and rack");
 }
