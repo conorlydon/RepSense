@@ -1,0 +1,1 @@
+{"elapsed_us":60211610,"samples":6014,"processed":6014,"hz":99.881,"min_us":9999,"max_us":10022,"wake_us":31,"process_us":721,"complete_us":781,"rises":0,"led_us":0,"falls":0,"off_us":0,"overrun":0,"missed":0,"late":0,"i2c_errors":0,"outages":0,"cal_rejected":6014}

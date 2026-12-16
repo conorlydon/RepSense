@@ -34,6 +34,7 @@ static void point(Motion *m, int ms) {
     r->angle[r->n++] = lroundf(m->tilt * 100);
   }
 }
+// Measure rotation from the starting pose using the two up vectors.
 static float curl_angle(const Motion *m) {
   float x = m->curl_start_y * m->up_z - m->curl_start_z * m->up_y;
   float y = m->curl_start_z * m->up_x - m->curl_start_x * m->up_z;
@@ -62,51 +63,41 @@ static Sample bar_frame(Sample s, Mount mount) {
                   .gx = s.gx, .gy = -sign * s.gz, .gz = sign * s.gy};
 }
 
-bool step(Motion *m, Sample s) {
-  if (m->cal == 1)
-    m->mount = detect_mount(s);
-  s = bar_frame(s, m->mount);
-  float norm = sqrtf(s.x * s.x + s.y * s.y + s.z * s.z);
-  float pitch = atan2f(s.x, hypotf(s.y, s.z)) * 57.29578f;
-  float dt = (s.us - m->last) * 1e-6f;
-  m->last = s.us;
-  if (m->cal) {
-    // Measure the local gravity baseline while checking orientation independently.
-    if (fabsf(norm - 1) > .08f || fabsf(s.gy) > 2 || fabsf(pitch) > 6 ||
-        s.z < .96f * norm || dt > .03f) {
-      calibrate(m);
-      m->last = s.us;
-      return false;
-    }
-    m->zero += pitch;
-    m->bias += s.gy;
-    m->bias_x += s.gx;
-    m->bias_z += s.gz;
-    m->gravity += norm;
-    m->up_x += s.x / norm;
-    m->up_y += s.y / norm;
-    m->up_z += s.z / norm;
-    if (++m->cal == 101) {
-      m->zero /= 100;
-      m->bias /= 100;
-      m->bias_x /= 100;
-      m->bias_z /= 100;
-      m->up_x /= 100;
-      m->up_y /= 100;
-      m->up_z /= 100;
-      m->gravity /= 100;
-      m->rest_g = m->gravity;
-      m->cal = 0;
-      m->ready = true;
-    }
-    return false;
+static void calibration_sample(Motion *m, Sample s, float norm, float pitch, float dt) {
+  // Measure the local gravity baseline while checking orientation independently.
+  if (fabsf(norm - 1) > .08f || fabsf(s.gy) > 2 || fabsf(pitch) > 6 ||
+      s.z < .96f * norm || dt > .03f) {
+    calibrate(m);
+    m->last = s.us;
+    return;
   }
-  if (!m->ready || dt <= 0 || dt > .03f) {
-    if (m->phase)
-      m->outcome = REP_GAP;
-    arm(m, m->active);
-    return false;
+  m->zero += pitch;
+  m->bias += s.gy;
+  m->bias_x += s.gx;
+  m->bias_z += s.gz;
+  m->gravity += norm;
+  m->up_x += s.x / norm;
+  m->up_y += s.y / norm;
+  m->up_z += s.z / norm;
+  // Calibration starts at 1, so 101 means 100 consecutive valid samples.
+  if (++m->cal == 101) {
+    m->zero /= 100;
+    m->bias /= 100;
+    m->bias_x /= 100;
+    m->bias_z /= 100;
+    m->up_x /= 100;
+    m->up_y /= 100;
+    m->up_z /= 100;
+    m->gravity /= 100;
+    m->rest_g = m->gravity;
+    m->cal = 0;
+    m->ready = true;
   }
+}
+
+static float update_orientation(Motion *m, Sample s, float norm, float pitch, float dt,
+                                bool *still) {
+  // Complementary filter uses accelerometer pitch to correct gyro drift.
   float blend = dt / (.45f + dt);
   m->tilt = (1 - blend) * (m->tilt - (s.gy - m->bias) * dt) +
             blend * (pitch - m->zero);
@@ -130,10 +121,12 @@ bool step(Motion *m, Sample s) {
   // Curls and squats can have appreciable horizontal acceleration.
   float vertical = m->exercise != BENCH_PRESS ?
       s.x * m->up_x + s.y * m->up_y + s.z * m->up_z : norm;
-  float a = (vertical - m->rest_g) * 9.80665f;
-  m->accel = a;
-  if (!m->active)
-    return false;
+  *still = fabsf(wx) + fabsf(wy) + fabsf(wz) < 8.f * radians;
+  return vertical;
+}
+
+static bool detect_rep(Motion *m, Sample s, float dt, float vertical, bool still) {
+  float a = m->accel;
   // Use one coordinate system with the first leg moving away from zero.
   bool curl = m->exercise == BICEP_CURL;
   if (curl)
@@ -143,10 +136,10 @@ bool step(Motion *m, Sample s) {
   else if (!m->warning)
     m->warning = s.us;
   float previous_angle = m->curl_angle;
-  bool still = fabsf(wx) + fabsf(wy) + fabsf(wz) < 8.f * radians;
   if (curl && m->quiet >= START_QUIET_SAMPLES)
     m->curl_angle = curl_angle(m);
   float onset = start_accel(m->exercise);
+  // Phase 0 waits for a steady start, then checks acceleration or curl angle.
   if (m->phase == 0) {
     if (m->curl_angle_lock && m->curl_angle <= CURL_BOTTOM_ANGLE && still && fabsf(a) < .1f)
       m->curl_angle_lock = false;
@@ -183,6 +176,7 @@ bool step(Motion *m, Sample s) {
     arm(m, true);
     return false;
   }
+  // Integrate acceleration to estimate velocity and displacement.
   float previous_v = m->v;
   m->pos += m->v * dt + .5f * a * dt * dt;
   m->v += a * dt;
@@ -194,6 +188,7 @@ bool step(Motion *m, Sample s) {
   r->high = fmaxf(r->high, m->tilt);
   if (!r->n || ms - r->time[r->n - 1] >= 100)
     point(m, ms);
+  // Phase 1 looks for a reversal after enough travel or curl rotation.
   if (m->phase == 1) {
     m->curl_uses_angle = curl && m->curl_peak >= CURL_PEAK_ANGLE;
     bool turning = m->curl_uses_angle ? m->curl_angle <= m->curl_peak - CURL_TURN_ANGLE :
@@ -211,6 +206,7 @@ bool step(Motion *m, Sample s) {
     arm(m, true);
     return false;
   }
+  // Phase 2 counts a rep once the bar returns near its starting position.
   bool settled = fabsf(m->v) < .07f && fabsf(a) < .12f;
   bool reversed = previous_v > 0 && m->v <= 0;
   bool returned = m->curl_uses_angle ? m->curl_angle <= CURL_BOTTOM_ANGLE :
@@ -228,6 +224,34 @@ bool step(Motion *m, Sample s) {
   }
   return false;
 }
+
+// Process one sensor sample. Return true only when a rep finishes.
+bool step(Motion *m, Sample s) {
+  if (m->cal == 1)
+    m->mount = detect_mount(s);
+  s = bar_frame(s, m->mount);
+  float norm = sqrtf(s.x * s.x + s.y * s.y + s.z * s.z);
+  float pitch = atan2f(s.x, hypotf(s.y, s.z)) * 57.29578f;
+  float dt = (s.us - m->last) * 1e-6f;
+  m->last = s.us;
+  if (m->cal) {
+    calibration_sample(m, s, norm, pitch, dt);
+    return false;
+  }
+  // Discard partial reps across gaps longer than 30 ms to avoid integration errors.
+  if (!m->ready || dt <= 0 || dt > .03f) {
+    if (m->phase)
+      m->outcome = REP_GAP;
+    arm(m, m->active);
+    return false;
+  }
+  bool still;
+  float vertical = update_orientation(m, s, norm, pitch, dt, &still);
+  m->accel = (vertical - m->rest_g) * 9.80665f;
+  return m->active && detect_rep(m, s, dt, vertical, still);
+}
+
+// Light the LED for a rep pulse or a tilt of at least 5 degrees lasting 250 ms.
 bool feedback_on(const Motion *m, int64_t now, int64_t pulse_until) {
   return m->active &&
          (now < pulse_until || (now - m->last < 30000 && m->warning &&

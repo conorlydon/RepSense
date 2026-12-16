@@ -2,7 +2,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "motion.h"
-enum Operation { STATUS, CAL, START, STOP };
+enum Operation { STATUS, CAL, START, STOP, TEST_INT };
 #define ACCEL_POINTS 32
 typedef struct {
   uint32_t ms;
@@ -12,13 +12,15 @@ typedef struct {
   uint32_t id;
   enum Operation op;
   Exercise exercise;
+  // Last rep sequence received by the phone. Zero requests the first rep.
   int after;
   bool wants_accel;
   uint32_t after_accel;
   float kg;
 } Command;
 typedef struct {
-  uint32_t id, boot;
+  // Boot and set IDs tell the phone when to restart history retrieval.
+  uint32_t id, boot, outages;
   int set, count, first, phase;
   Exercise exercise;
   bool active, ready, cal, gap, online;

@@ -7,6 +7,7 @@ const [level,tilted]=execFileSync(process.argv[2],{encoding:'utf8'}).trim().spli
 const script=fs.readFileSync('host/index.html','utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 const stored=new Map();
 let connected=true,set=1,available=[level],active=0;
+let boot=19,outages=0,online=1;
 let outcome=0, exercise='bench', phase=2, curl;
 function browser(){
  const elements=new Map(), drawing=[];
@@ -29,8 +30,8 @@ function browser(){
    if(!connected)throw Error('offline');
    const {id,after,accelAfter}=JSON.parse(init.body);
    const rep=available.find(r=>r.seq>after);
-   return {ok:true,json:async()=>({id,boot:19,set,count:available.at(-1)?.seq??0,kg:10,
-    active,ready:1,online:1,phase,exercise,tilt:-2.3,gap:rep && rep.seq>after+1,rep,
+   return {ok:true,json:async()=>({id,boot,outages,set,count:available.at(-1)?.seq??0,kg:10,
+    active,ready:1,online,phase,exercise,tilt:-2.3,gap:rep && rep.seq>after+1,rep,
     accel:{seq:2,x:.04,y:-.03,z:.921,net:-.3,depth:8,toTop:2,hold:40,holdTarget:40,
      startThreshold:exercise==='curl'?.15:.25,minDepth:12,outcome,curl,points:[[40,10,-20,956],[80,40,-30,921]].slice(accelAfter)}})}
   }
@@ -72,3 +73,27 @@ phase=2;curl={...curl,angle:60};
 await app.poll();assert.match(app.el('detector-state').textContent,/Top confirmed/);
 assert.equal(app.el('rep-count').textContent,'0');
 console.log('PASS synthetic live count, tilt, replay, refresh, disconnect, deduplication and gap display');
+
+// A backgrounded phone can send the previous set's cursor to a new set.
+active=0;
+available=[level];await app.poll();
+connected=false;await app.poll();
+set++;available=[level,{...tilted,seq:2}];connected=true;
+await app.poll();await app.poll();await app.poll();
+assert.equal(app.el('current').options.length,2);
+assert.equal(app.el('save').disabled,false);
+assert.equal(app.el('gap').hidden,true);
+connected=false;await app.poll();
+for(let seq=3;seq<=5;seq++) available.push({...level,seq});
+connected=true;
+for(let i=0;i<3;i++)await app.poll();
+assert.match(app.el('recovery').textContent,/3 reps recovered/);
+assert.equal(app.el('current').options.length,5);
+boot++;available=[level];await app.poll();await app.poll();
+assert.equal(app.el('current').options.length,1);
+assert.match(app.el('recovery').textContent,/Board restarted/);
+outages++;online=0;await app.poll();
+assert.equal(app.el('start').disabled,true);
+online=1;await app.poll();
+assert.match(app.el('test-result').textContent,/Sampling restored/);
+console.log('PASS new-set reconnect, offline catch-up, reboot and sensor recovery');

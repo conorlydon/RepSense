@@ -19,11 +19,13 @@ typedef struct {
 typedef struct {
   int seq, ms, n;
   float peak, low, high;
+  // Trace points pair elapsed milliseconds with tilt in hundredths of a degree.
   int16_t time[POINTS], angle[POINTS];
 } Rep;
 typedef enum { Z_UP, X_UP, X_DOWN, Y_UP, Y_DOWN } Mount;
 typedef struct {
   Mount mount;
+  // Rep phases are 0 waiting, 1 moving away and 2 returning.
   int phase, quiet, cal;
   Exercise exercise;
   RepOutcome outcome;

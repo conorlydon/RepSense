@@ -232,6 +232,7 @@ details p + p { margin-top: 6px; }
         <button id="stop" type="button" class="stop" hidden disabled>Stop set</button>
       </div>
       <output class="message" id="message"></output>
+      <output id="recovery" role="status" style="color:var(--blue)"></output>
     </section>
     <section class="panel telemetry" aria-labelledby="telemetry-title">
       <div class="panel-heading">
@@ -297,6 +298,12 @@ details p + p { margin-top: 6px; }
     <p>Hold still in the starting position before the first rep. For bench press and back squat, start at the top. For bicep curl, start with the bar lowered. The counter advances after the bar moves away and returns to the starting position.</p>
     <p>Current tilt shows the estimated bar angle relative to the position you calibrated. Peak tilt is the largest absolute angle recorded during a rep.</p>
   </details>
+  <details>
+    <summary>Sensor recovery test</summary>
+    <p>With the set stopped, pause the MPU data-ready signal. The board should detect the timeout and restart sampling automatically. Calibrate again afterwards.</p>
+    <button id="testInterrupt" type="button" disabled>Pause sensor interrupts</button>
+    <output id="test-result" class="message" role="status"></output>
+  </details>
 </main>
 <script>
 const el = id => document.getElementById(id);
@@ -309,6 +316,7 @@ const exercises = new Map([
   ['curl', {name: 'Bicep curl', start: 'bottom', first: 'Curling up', last: 'Lowering', direction: 'upward', returnDirection: 'downward', measure: 'lift'}]
 ]);
 const exerciseFor = value => exercises.get(value) || exercises.get('bench');
+// Saved reference sets stay in this browser across page reloads.
 let refs = [];
 try {
   const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
@@ -319,6 +327,7 @@ try {
 let reps = [], key = '', cursor = 0, missing = false, savedKey = '';
 let status = null, connected = false, triedConnection = false, followLatest = true;
 let requestId = 0, pending = '', busy = false, timer;
+let failures = 0, lastReply = 0, recovery = null;
 let accelCursor = 0, accelPoints = [];
 const accelWindow = 8000;
 
@@ -361,6 +370,7 @@ function libraries() {
   refOptions();
 }
 
+// Plot both reps on the same elapsed-time and tilt scales.
 function draw() {
   const a = reps[el('current').value];
   const b = refs[el('library').value]?.reps[el('reference').value];
@@ -610,6 +620,7 @@ function render() {
   text('state', title);
   text('hint', hint);
 
+  el('testInterrupt').disabled = !online || active || calibrating || Boolean(pending);
   el('calibrate').disabled = !online || active || calibrating || Boolean(pending);
   el('start').hidden = active;
   el('start').disabled = !online || !ready || Boolean(pending);
@@ -629,6 +640,7 @@ function render() {
   renderAccel(exercise);
 }
 
+// Send one JSON command with the last rep and chart sample received.
 async function request(op) {
   const id = ++requestId;
   const controller = new AbortController();
@@ -651,6 +663,7 @@ async function request(op) {
   }
 }
 
+// Send a pending command or request status, one request at a time.
 async function poll() {
   if (busy) return;
   busy = true;
@@ -658,6 +671,9 @@ async function poll() {
   try {
     const reply = await request(op);
     const previous = status;
+    const resumed = previous && (!connected || Date.now() - lastReply > 3000);
+    lastReply = Date.now();
+    failures = 0;
     const next = reply.boot + '/' + reply.set;
     const newSet = next !== key;
     let historyChanged = newSet;
@@ -678,6 +694,9 @@ async function poll() {
       }
     }
     if (newSet) {
+      recovery = null;
+      text('recovery', previous && previous.boot !== reply.boot ? 'Board restarted · loading current set.' :
+        resumed ? 'Connection restored · loading a different set.' : '');
       key = next;
       if (reply.set && exercises.has(reply.exercise)) el('exercise').value = reply.exercise;
       cursor = 0;
@@ -687,7 +706,13 @@ async function poll() {
       el('gap').hidden = true;
       notice('save-message', '');
     }
-    if (reply.rep?.seq > cursor) {
+    if (resumed && !newSet) {
+      recovery = {target: reply.count, before: reps.length};
+      text('recovery', 'Connection restored · checking rep history…');
+    }
+    // A changed identity invalidates the cursor that generated this reply.
+    // Request from zero again before taking any trace from the new set.
+    if (!(newSet && previous) && reply.rep?.seq > cursor) {
       if (reply.gap) {
         const range = (cursor + 1) + '–' + (reply.rep.seq - 1);
         text('gap', missing ? el('gap').textContent + ', ' + range : 'Missing traces for reps ' + range);
@@ -698,8 +723,23 @@ async function poll() {
       reps.push(reply.rep);
       historyChanged = true;
     }
+    if (recovery && cursor >= recovery.target) {
+      const n = reps.length - recovery.before;
+      text('recovery', 'Connection restored · ' + (n ? n + (n === 1 ? ' rep' : ' reps') + ' recovered.' : 'History checked.') +
+        (missing ? ' Some traces are missing.' : ''));
+      recovery = null;
+    }
+    if (previous && reply.boot === previous.boot && reply.outages > previous.outages) {
+      notice('test-result', 'Signal lost · waiting for the sensor.');
+      notice('message', 'Sensor interrupted · completed reps retained.', true);
+    }
+    if (previous && reply.online && (!previous.online || reply.outages > previous.outages)) {
+      notice('test-result', 'Sampling restored · calibrate again.');
+      notice('message', 'Sensor recovered · calibrate again before starting.');
+    }
     status = reply;
-    if (op !== 'status') notice('message', reply.error || {
+    if (op === 'testInterrupt') notice('test-result', reply.error || 'Waiting for interrupt timeout…', Boolean(reply.error));
+    else if (op !== 'status') notice('message', reply.error || {
       start: 'Set started.', stop: 'Set stopped.', calibrate: 'Calibration started.'
     }[op], Boolean(reply.error));
     if (op === 'status' && previous?.cal && reply.ready && !reply.cal) {
@@ -712,7 +752,10 @@ async function poll() {
       el('rep-count').classList.add('confirmed');
     }
   } catch {
+    failures++;
     connected = false;
+    text('recovery', '');
+    if (op === 'testInterrupt') notice('test-result', 'Unable to confirm the test.', true);
     if (op !== 'status') notice('message',
       'Could not confirm the command. Check the set status before retrying.', true);
   } finally {
@@ -720,15 +763,16 @@ async function poll() {
     if (op !== 'status') pending = '';
     busy = false;
     render();
+    // Poll faster for missed reps and back off after connection failures.
     const catchingUp = cursor < (status?.count || 0);
-    timer = setTimeout(poll, pending ? 0 : !connected ? 700 : catchingUp ? 60 : status?.active ? 140 : 330);
+    timer = setTimeout(poll, pending ? 0 : !connected ? Math.min(3000, 400 * 2 ** Math.min(failures - 1, 3)) : catchingUp ? 60 : status?.active ? 140 : 330);
   }
 }
 
 function queue(op) {
   if (pending || el(op).disabled || (op === 'start' && !el('kg').reportValidity())) return;
   pending = op;
-  notice('message', {calibrate: 'Requesting calibration…', start: 'Starting set…', stop: 'Stopping set…'}[op]);
+  if (op !== 'testInterrupt') notice('message', {calibrate: 'Requesting calibration…', start: 'Starting set…', stop: 'Stopping set…'}[op]);
   render();
   if (!busy) {
     clearTimeout(timer);
@@ -736,7 +780,7 @@ function queue(op) {
   }
 }
 
-for (const op of ['calibrate', 'start', 'stop']) el(op).onclick = () => queue(op);
+for (const op of ['calibrate', 'start', 'stop', 'testInterrupt']) el(op).onclick = () => queue(op);
 el('exercise').onchange = render;
 el('save').onclick = () => {
   if (el('save').disabled) return;

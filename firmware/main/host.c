@@ -4,6 +4,9 @@
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 #include "shared.h"
+#include "timing.h"
+#include "esp_log.h"
+#include <stdarg.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -12,7 +15,22 @@
 extern const char page[] asm("_binary_index_html_start");
 static const char *const exercise_names[] = {
     [BENCH_PRESS] = "bench", [BACK_SQUAT] = "squat", [BICEP_CURL] = "curl"};
-void timing_log(void);
+// Single HTTP task owns the response buffer. Never advance past a truncation.
+static char out[4096];
+static size_t used;
+static bool append(const char *format, ...) __attribute__((format(printf, 1, 2)));
+static bool append(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  int n = vsnprintf(out + used, sizeof out - used, format, args);
+  va_end(args);
+  if (n < 0 || (size_t)n >= sizeof out - used)
+    return false;
+  used += n;
+  return true;
+}
+#define APPEND(...) do { if (!append(__VA_ARGS__)) return unavailable(req, "Response too large"); } while (0)
+
 static esp_err_t index_page(httpd_req_t *req) {
   return httpd_resp_sendstr(req, page);
 }
@@ -23,6 +41,7 @@ static esp_err_t unavailable(httpd_req_t *req, const char *reason) {
 static esp_err_t bad(httpd_req_t *req) {
   return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid command");
 }
+// Validate the JSON request before passing it to the reps task.
 static esp_err_t api(httpd_req_t *req) {
   char body[192];
   size_t len = req->content_len;
@@ -35,7 +54,13 @@ static esp_err_t api(httpd_req_t *req) {
     got += n;
   }
   body[len] = 0;
-  cJSON *j = cJSON_Parse(body);
+  if (memchr(body, 0, len))
+    return bad(req);
+  cJSON *j = cJSON_ParseWithOpts(body, NULL, true);
+  if (!cJSON_IsObject(j)) {
+    cJSON_Delete(j);
+    return bad(req);
+  }
   const char *op = cJSON_GetStringValue(cJSON_GetObjectItem(j, "op"));
   double id = cJSON_GetNumberValue(cJSON_GetObjectItem(j, "id"));
   double after = cJSON_GetNumberValue(cJSON_GetObjectItem(j, "after"));
@@ -43,11 +68,11 @@ static esp_err_t api(httpd_req_t *req) {
   double accel_cursor = cJSON_GetNumberValue(accel_after);
   double kg = cJSON_GetNumberValue(cJSON_GetObjectItem(j, "kg"));
   Command c = {0};
-  const char *names[] = {"status", "calibrate", "start", "stop"};
+  const char *names[] = {"status", "calibrate", "start", "stop", "testInterrupt"};
   int i = 0;
-  while (op && i < 4 && strcmp(op, names[i]))
+  while (op && i <= TEST_INT && strcmp(op, names[i]))
     i++;
-  bool valid = op && i < 4 && id >= 1 && id <= 2147483647 && floor(id) == id;
+  bool valid = op && i <= TEST_INT && id >= 1 && id <= 2147483647 && floor(id) == id;
   if (i == START) {
     valid = valid && kg >= 0 && kg <= 2000;
     const cJSON *item = cJSON_GetObjectItem(j, "exercise");
@@ -73,6 +98,7 @@ static esp_err_t api(httpd_req_t *req) {
   cJSON_Delete(j);
   if (!valid)
     return bad(req);
+  // Match replies by internal ticket so a late reply cannot satisfy a new request.
   static uint32_t ticket;
   c.id = ++ticket;
   c.op = i;
@@ -85,6 +111,7 @@ static esp_err_t api(httpd_req_t *req) {
   Reply r = {0};
   if (!xQueueSend(commands, &c, 0))
     return unavailable(req, "Busy");
+  // Only the HTTP task waits for the reply, for up to 200 ms.
   int64_t deadline = esp_timer_get_time() + 200000;
   do {
     int64_t left = deadline - esp_timer_get_time();
@@ -96,16 +123,15 @@ static esp_err_t api(httpd_req_t *req) {
   } while (true);
   if (r.id != c.id)
     return unavailable(req, "Busy: poll state before retry");
-  static char out[4096];
-  int used = snprintf(
-      out, sizeof out,
-      "{\"id\":%u,\"boot\":%u,\"set\":%d,\"count\":%d,\"kg\":%.2f,\"active\":%"
+  used = 0;
+  APPEND(
+      "{\"id\":%u,\"boot\":%u,\"outages\":%u,\"set\":%d,\"count\":%d,\"kg\":%.2f,\"active\":%"
       "d,\"ready\":%d,\"cal\":%d,\"gap\":%d,\"online\":%d,\"phase\":%d,"
       "\"tilt\":%.1f,\"exercise\":\"%s\",\"error\":\"%s\"",
-      (unsigned)id, (unsigned)r.boot, r.set, r.count, r.kg, r.active, r.ready,
+      (unsigned)id, (unsigned)r.boot, (unsigned)r.outages, r.set, r.count, r.kg, r.active, r.ready,
       r.cal, r.gap, r.online, r.phase, r.tilt, exercise_names[r.exercise], r.error ? r.error : "");
   if (r.has_accel) {
-    used += snprintf(out + used, sizeof out - used,
+    APPEND(
         ",\"accel\":{\"seq\":%" PRIu32 ",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,"
         "\"net\":%.3f,\"depth\":%.1f,\"toTop\":%.1f,\"hold\":%d,\"outcome\":%d,"
         "\"startThreshold\":%.2f,\"minDepth\":%.0f,\"holdTarget\":%d",
@@ -113,47 +139,67 @@ static esp_err_t api(httpd_req_t *req) {
         r.return_cm, r.quiet, (int)r.outcome, start_accel(r.exercise), 100.f * min_travel(r.exercise),
         START_QUIET_SAMPLES);
     if (r.exercise == BICEP_CURL) {
-      used += snprintf(out + used, sizeof out - used,
+      APPEND(
           ",\"curl\":{\"angle\":%.1f,\"peak\":%.1f,\"tracking\":%d,"
           "\"start\":%.0f,\"minPeak\":%.0f,\"turn\":%.0f,\"bottom\":%.0f}",
           r.curl_angle, r.curl_peak, r.curl_uses_angle, CURL_START_ANGLE,
           CURL_PEAK_ANGLE, CURL_TURN_ANGLE, CURL_BOTTOM_ANGLE);
     }
-    used += snprintf(out + used, sizeof out - used, ",\"points\":[");
+    APPEND(",\"points\":[");
     for (uint32_t i = 0; i < r.accel_count; i++) {
       const AccelPoint *point = &r.accel_points[i];
-      used += snprintf(out + used, sizeof out - used,
+      APPEND(
           "%s[%" PRIu32 ",%d,%d,%d]", i ? "," : "", point->ms, point->x, point->y, point->z);
     }
-    used += snprintf(out + used, sizeof out - used, "]}");
+    APPEND("]}");
   }
   Rep *p = &r.rep;
   if (p->seq) {
-    used += snprintf(out + used, sizeof out - used,
+    APPEND(
                      ",\"rep\":{\"seq\":%d,\"ms\":%d,\"peak\":%.2f,\"low\":%."
                      "2f,\"high\":%.2f,\"trace\":[",
                      p->seq, p->ms, p->peak, p->low, p->high);
     for (int k = 0; k < p->n; k++)
-      used += snprintf(out + used, sizeof out - used, "%s[%d,%.2f]",
+      APPEND("%s[%d,%.2f]",
                        k ? "," : "", p->time[k], p->angle[k] / 100.);
-    used += snprintf(out + used, sizeof out - used, "]}");
+    APPEND("]}");
   }
-  strcpy(out + used, "}");
+  APPEND("}");
   httpd_resp_set_type(req, "application/json");
   return httpd_resp_sendstr(req, out);
 }
+// GET reads the current timing window. POST also starts a fresh window.
 static esp_err_t timing(httpd_req_t *req) {
-  timing_log();
-  return httpd_resp_sendstr(req, "Timing snapshot printed to USB");
+  Timing t = snapshot(req->method == HTTP_POST);
+  used = 0;
+  APPEND("{\"elapsed_us\":%" PRId64 ",\"samples\":%u,\"processed\":%u,\"hz\":%.3f,"
+         "\"min_us\":%u,\"max_us\":%u,\"wake_us\":%u,\"process_us\":%u,\"complete_us\":%u,"
+         "\"rises\":%u,\"led_us\":%u,\"falls\":%u,\"off_us\":%u,"
+         "\"overrun\":%u,\"missed\":%u,\"late\":%u,\"i2c_errors\":%u,"
+         "\"outages\":%u,\"cal_rejected\":%u}",
+         t.elapsed, t.captured, t.processed, t.elapsed ? t.captured * 1e6 / t.elapsed : 0,
+         t.shortest, t.longest, t.wake, t.processing, t.completion,
+         t.rises, t.led, t.falls, t.off, t.overruns, t.missed, t.late,
+         t.errors, t.outages, t.rejected);
+  ESP_LOGI("timing", "%s", out);
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_sendstr(req, out);
 }
 static esp_err_t cpu(httpd_req_t *req) {
   static char stats[4096];
   if (uxTaskGetNumberOfTasks() > 48)
     return unavailable(req, "Task count limit");
+  stats[0] = 0;
+  // Report cumulative CPU usage per FreeRTOS task since boot.
   vTaskGetRunTimeStats(stats);
+  if (!stats[0])
+    return unavailable(req, "No runtime snapshot");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_type(req, "text/plain");
   return httpd_resp_sendstr(req, stats);
 }
+// The ESP32 creates its own Wi-Fi network and serves the dashboard locally.
 void host_start(void) {
   ESP_ERROR_CHECK(nvs_flash_init());
   ESP_ERROR_CHECK(esp_netif_init());
@@ -170,6 +216,7 @@ void host_start(void) {
   ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &cfg));
   ESP_ERROR_CHECK(esp_wifi_start());
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+  // httpd_start creates the server task on core 0, separate from sensor processing.
   config.task_priority = 3;
   config.stack_size = 8192;
   config.core_id = 0;
@@ -182,7 +229,8 @@ void host_start(void) {
       {.uri = "/", .method = HTTP_GET, .handler = index_page},
       {.uri = "/api", .method = HTTP_POST, .handler = api},
       {.uri = "/timing", .method = HTTP_GET, .handler = timing},
+      {.uri = "/timing", .method = HTTP_POST, .handler = timing},
       {.uri = "/cpu", .method = HTTP_GET, .handler = cpu}};
-  for (int i = 0; i < 4; i++)
+  for (size_t i = 0; i < sizeof routes / sizeof *routes; i++)
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &routes[i]));
 }

@@ -1,0 +1,25 @@
+{
+  "ok": 1619,
+  "failed": 0,
+  "timing": {
+    "elapsed_us": 60085455,
+    "samples": 6002,
+    "processed": 6002,
+    "hz": 99.891,
+    "min_us": 9999,
+    "max_us": 10023,
+    "wake_us": 32,
+    "process_us": 724,
+    "complete_us": 785,
+    "rises": 0,
+    "led_us": 0,
+    "falls": 0,
+    "off_us": 0,
+    "overrun": 0,
+    "missed": 0,
+    "late": 0,
+    "i2c_errors": 0,
+    "outages": 0,
+    "cal_rejected": 6002
+  }
+}
